@@ -7,6 +7,7 @@
 #include "tile.h"
 
 #include <assert.h>
+#include <cstdio>
 #include <math.h>
 #include <string.h>
 
@@ -45,6 +46,7 @@
 #include "settings.h"
 #include "svga.h"
 #include "tile_hires_stencil.h"
+#include "text_font.h"
 #include "text_object.h"
 #include "window_manager.h"
 
@@ -325,6 +327,9 @@ static std::vector<TileFirstPersonDoorHitTarget> gFirstPersonPreviewDoorHitTarge
 static std::vector<unsigned char> gFirstPersonPreviewWallCells;
 static std::vector<unsigned char> gFirstPersonPreviewWallOrientations;
 static std::vector<MaterialType> gFirstPersonPreviewWallMaterials;
+static int gFirstPersonPreviewCenterRayWallTile = -1;
+static unsigned char gFirstPersonPreviewCenterRayWallType = 0;
+static MaterialType gFirstPersonPreviewCenterRayWallMaterial = MATERIAL_TYPE_INVALID;
 static std::vector<int> gFirstPersonPreviewExitGridTiles;
 static std::vector<TileFirstPersonTopologyMarker> gFirstPersonPreviewTopologyMarkers;
 static unsigned int gFirstPersonPreviewProfileFrames = 0;
@@ -1372,6 +1377,9 @@ static void tileRenderFirstPersonPreview()
     // it. Record actual raster bounds so floor clipping agrees at every edge.
     static std::vector<int> floorOcclusionBottoms;
     floorOcclusionBottoms.assign(gTileWindowWidth, horizonY);
+    gFirstPersonPreviewCenterRayWallTile = -1;
+    gFirstPersonPreviewCenterRayWallType = 0;
+    gFirstPersonPreviewCenterRayWallMaterial = MATERIAL_TYPE_INVALID;
     const unsigned int wallStart = profileFrame ? getTicks() : 0;
     for (int x = 0; x < gTileWindowWidth; x++) {
         const double rayDirectionX = rayDirectionXs[x];
@@ -1442,6 +1450,12 @@ static void tileRenderFirstPersonPreview()
                     } else {
                         wallMaterial = cellMaterial;
                         wallDistance = hitDistance;
+                        if (x == gTileWindowWidth / 2) {
+                            gFirstPersonPreviewCenterRayWallTile =
+                                mapY * gHexGridWidth + (gHexGridWidth - 1 - mapX);
+                            gFirstPersonPreviewCenterRayWallType = wallType;
+                            gFirstPersonPreviewCenterRayWallMaterial = cellMaterial;
+                        }
                         break;
                     }
                 }
@@ -1521,6 +1535,12 @@ static void tileRenderFirstPersonPreview()
                     } else {
                         wallMaterial = cellMaterial;
                         wallDistance = hitDistance;
+                        if (x == gTileWindowWidth / 2) {
+                            gFirstPersonPreviewCenterRayWallTile =
+                                mapY * gHexGridWidth + (gHexGridWidth - 1 - mapX);
+                            gFirstPersonPreviewCenterRayWallType = wallType;
+                            gFirstPersonPreviewCenterRayWallMaterial = cellMaterial;
+                        }
                         if (wallEntryDistance >= cellEntryDistance - kIntersectionEpsilon) {
                             side = nearX > nearY ? 0 : 1;
                         }
@@ -5111,6 +5131,66 @@ static void tileRenderFirstPersonTopology()
         }
     }
 
+    if (tileIsValid(gFirstPersonPreviewCenterRayWallTile)) {
+        const int squareTile = squareTileFromTile(gFirstPersonPreviewCenterRayWallTile);
+        if (squareGridTileIsValid(squareTile)) {
+            const int renderSquareTile = squareTile / SQUARE_GRID_WIDTH * SQUARE_GRID_WIDTH
+                + (SQUARE_GRID_WIDTH - 1 - squareTile % SQUARE_GRID_WIDTH);
+            const int cellX = mapLeft + (renderSquareTile % SQUARE_GRID_WIDTH) * zoomedCellSize;
+            const int cellY = mapTop + (renderSquareTile / SQUARE_GRID_WIDTH) * zoomedCellSize;
+            const int cellRight = cellX + zoomedCellSize - 1;
+            const int cellBottom = cellY + zoomedCellSize - 1;
+            tileFirstPersonDrawDiagnosticLine(
+                cellX, cellY, cellRight, cellY, COLOR_LIGHT_YELLOW);
+            tileFirstPersonDrawDiagnosticLine(
+                cellRight, cellY, cellRight, cellBottom, COLOR_LIGHT_YELLOW);
+            tileFirstPersonDrawDiagnosticLine(
+                cellRight, cellBottom, cellX, cellBottom, COLOR_LIGHT_YELLOW);
+            tileFirstPersonDrawDiagnosticLine(
+                cellX, cellBottom, cellX, cellY, COLOR_LIGHT_YELLOW);
+        }
+    }
+
+    char rayHitLabel[96];
+    if (gHexGridWidth > 0 && tileIsValid(gFirstPersonPreviewCenterRayWallTile)) {
+        static constexpr const char* wallTypeNames[] = {
+            "none", "wall", "window", "door", "container", "open door"
+        };
+        static constexpr const char* materialNames[] = {
+            "glass", "metal", "plastic", "wood", "dirt", "stone", "cement", "leather"
+        };
+        const unsigned char wallType = gFirstPersonPreviewCenterRayWallType;
+        const char* wallTypeName = wallType < sizeof(wallTypeNames) / sizeof(wallTypeNames[0])
+            ? wallTypeNames[wallType]
+            : "unknown";
+        const int materialIndex =
+            static_cast<int>(gFirstPersonPreviewCenterRayWallMaterial);
+        const char* materialName = materialIndex >= MATERIAL_TYPE_FIRST
+                && materialIndex < MATERIAL_TYPE_COUNT
+            ? materialNames[materialIndex]
+            : nullptr;
+
+        const int tile = gFirstPersonPreviewCenterRayWallTile;
+        if (materialName != nullptr) {
+            std::snprintf(rayHitLabel, sizeof(rayHitLabel), "Ray %d (%d,%d) %s/%s",
+                tile, tile / gHexGridWidth, tile % gHexGridWidth,
+                wallTypeName, materialName);
+        } else {
+            std::snprintf(rayHitLabel, sizeof(rayHitLabel), "Ray %d (%d,%d) %s",
+                tile, tile / gHexGridWidth, tile % gHexGridWidth, wallTypeName);
+        }
+    } else {
+        std::snprintf(rayHitLabel, sizeof(rayHitLabel), "Ray: none");
+    }
+    const int labelHeight = std::max(1, fontGetLineHeight());
+    const int labelTop = std::max(0, gTileWindowHeight - labelHeight - 2);
+    bufferFill(gTileWindowBuffer + labelTop * gTileWindowPitch,
+        gTileWindowWidth,
+        gTileWindowHeight - labelTop,
+        gTileWindowPitch,
+        COLOR_BLACK);
+    fontDrawText(gTileWindowBuffer + labelTop * gTileWindowPitch + 4,
+        rayHitLabel, gTileWindowWidth - 8, gTileWindowPitch, COLOR_LIGHT_YELLOW);
 }
 
 static void tileRenderFirstPersonTopologyOverlay()
