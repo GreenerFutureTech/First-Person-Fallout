@@ -303,6 +303,7 @@ static int gFirstPersonPreviewTopologyPosition = -1;
 static int gFirstPersonPreviewTopologyZoom = 0;
 static constexpr int kFirstPersonWallTextureSize = 64;
 static std::array<Color, kFirstPersonWallTextureSize * kFirstPersonWallTextureSize> gFirstPersonStoneWallTexture;
+static std::array<Color, kFirstPersonWallTextureSize * kFirstPersonWallTextureSize> gFirstPersonMetalWallTexture;
 static std::array<Color, kFirstPersonWallTextureSize * kFirstPersonWallTextureSize> gFirstPersonWoodWallTexture;
 static std::array<Color, kFirstPersonWallTextureSize * kFirstPersonWallTextureSize> gFirstPersonCaveWallTexture;
 static std::array<Color, kFirstPersonWallTextureSize * kFirstPersonWallTextureSize> gFirstPersonDoorWallTexture;
@@ -938,6 +939,30 @@ static void tileFirstPersonInitializeWallTextures()
     };
     const Color woodEdge = _colorTable[rgb555(0x2A1E18)];
     const Color woodHighlight = _colorTable[rgb555(0x806040)];
+    const Color fenceWoodColors[] = {
+        _colorTable[rgb555(0x62432D)],
+        _colorTable[rgb555(0x805737)],
+        _colorTable[rgb555(0x9B6F43)],
+        _colorTable[rgb555(0xB1824D)],
+        _colorTable[rgb555(0xC39660)],
+    };
+    const Color fenceWoodEdge = _colorTable[rgb555(0x45301F)];
+    const Color fenceWoodGrain = _colorTable[rgb555(0x3A281B)];
+    const Color fenceWoodHighlight = _colorTable[rgb555(0xD0A36A)];
+    const Color fenceWoodNail = _colorTable[rgb555(0xB89A66)];
+    const Color metalRibColors[] = {
+        _colorTable[rgb555(0x302723)],
+        _colorTable[rgb555(0x49352D)],
+        _colorTable[rgb555(0x624638)],
+        _colorTable[rgb555(0x775946)],
+        _colorTable[rgb555(0x694A3B)],
+        _colorTable[rgb555(0x533A30)],
+        _colorTable[rgb555(0x3D2F28)],
+        _colorTable[rgb555(0x302723)],
+    };
+    const Color metalSeam = _colorTable[rgb555(0x241E1B)];
+    const Color metalRust = _colorTable[rgb555(0x84533D)];
+    const Color metalScratch = _colorTable[rgb555(0x9A7557)];
 
     for (size_t index = 0; index < gFirstPersonImportedStoneWallTexture.size(); index++) {
         gFirstPersonImportedStoneWallTexture[index] = _colorTable[kFirstPersonStoneWallTextureRgb555[index]];
@@ -956,6 +981,22 @@ static void tileFirstPersonInitializeWallTextures()
             const int stoneBase = (blockSeed
                 + static_cast<int>(tileFirstPersonTextureNoise(blockX, course, 29) % 3)) % 5;
             const size_t index = static_cast<size_t>(y) * kFirstPersonWallTextureSize + x;
+            const unsigned int metalNoise = tileFirstPersonTextureNoise(x, y, 83);
+            Color metalColor = metalRibColors[x & 7];
+            if ((metalNoise & 63) == 0) {
+                metalColor = metalRust;
+            } else if ((metalNoise & 127) == 1) {
+                metalColor = metalSeam;
+            } else if ((metalNoise & 255) == 2) {
+                metalColor = metalScratch;
+            }
+            if (x % 32 == 0 || x % 32 == 31) {
+                metalColor = metalSeam;
+            }
+            if (x % 32 == 3 && (y % 16 == 4 || y % 16 == 12)) {
+                metalColor = metalScratch;
+            }
+            gFirstPersonMetalWallTexture[index] = metalColor;
 
             const int caveCourse = y / 16;
             const int caveLocalY = y % 16;
@@ -996,33 +1037,51 @@ static void tileFirstPersonInitializeWallTextures()
                 }
             }
 
-            const int woodBoard = y / 16;
-            const int woodBoardY = y % 16;
-            const unsigned int woodNoise = tileFirstPersonTextureNoise(x / 4, woodBoard, 211);
-            const int woodShade = (woodBoard
-                + static_cast<int>(tileFirstPersonTextureNoise(woodBoard, 0, 149) & 1)) % 4;
-            Color woodWallColor = woodColors[woodShade];
-            if (woodBoardY == 0 || woodBoardY == 15) {
-                woodWallColor = woodEdge;
-            } else if (woodBoardY == 1) {
-                woodWallColor = woodHighlight;
-            } else if ((woodNoise & 31) == 0) {
-                woodWallColor = woodColors[0];
-            }
+            const int woodPhaseY = (y + 1) & 7;
+            Color woodWallColor = fenceWoodEdge;
+            if (woodPhaseY >= 2) {
+                const int woodBoard = y / 8;
+                const int boardY = woodPhaseY - 2;
+                const unsigned int grainNoise = tileFirstPersonTextureNoise(x / 4, woodBoard, 211);
+                const int darkGrainRow = 1
+                    + static_cast<int>(tileFirstPersonTextureNoise(woodBoard, 0, 223) % 4);
+                const int lightGrainRow = 1
+                    + static_cast<int>(tileFirstPersonTextureNoise(woodBoard, 1, 227) % 4);
+                const int woodShade = (woodBoard
+                    + static_cast<int>(tileFirstPersonTextureNoise(woodBoard, 0, 149) & 1)) % 5;
+                woodWallColor = fenceWoodColors[woodShade];
+                if (boardY == 0) {
+                    woodWallColor = fenceWoodHighlight;
+                } else if (boardY == 5) {
+                    woodWallColor = fenceWoodEdge;
+                } else if (boardY == darkGrainRow && (grainNoise & 3) != 0) {
+                    woodWallColor = fenceWoodGrain;
+                } else if (boardY == lightGrainRow && (grainNoise & 3) == 0) {
+                    woodWallColor = fenceWoodHighlight;
+                } else if ((grainNoise & 31) == 0) {
+                    woodWallColor = fenceWoodGrain;
+                }
 
-            const int jointX = (woodBoard & 1) != 0 ? 16 : 32;
-            if (x == jointX && woodBoardY > 1 && woodBoardY < 15) {
-                woodWallColor = woodEdge;
-            } else if (x == jointX + 1 && woodBoardY > 1 && woodBoardY < 15) {
-                woodWallColor = woodHighlight;
-            }
-            if (woodBoard % 3 == 1) {
-                const int knotX = 10 + (woodBoard * 23) % 40;
-                if (woodBoardY == 7 && x >= knotX - 1 && x <= knotX + 1) {
-                    woodWallColor = woodColors[0];
-                } else if ((woodBoardY == 6 || woodBoardY == 8)
-                    && x >= knotX - 2 && x <= knotX + 2) {
-                    woodWallColor = woodHighlight;
+                if (woodBoard % 3 == 1) {
+                    const int knotX = 10 + (woodBoard * 23) % 40;
+                    if (boardY == 2 && x >= knotX - 1 && x <= knotX + 1) {
+                        woodWallColor = fenceWoodGrain;
+                    } else if ((boardY == 1 || boardY == 3)
+                        && x >= knotX - 2 && x <= knotX + 2) {
+                        woodWallColor = fenceWoodHighlight;
+                    }
+                }
+
+                const int jointX = (woodBoard & 1) != 0 ? 16 : 32;
+                if (x == jointX && boardY > 0 && boardY < 5) {
+                    woodWallColor = fenceWoodGrain;
+                } else if (x == jointX + 1 && boardY > 0 && boardY < 5) {
+                    woodWallColor = fenceWoodHighlight;
+                }
+
+                const int nailX = (woodBoard & 1) != 0 ? 40 : 8;
+                if (boardY == 2 && (x == nailX || x == nailX + 1)) {
+                    woodWallColor = fenceWoodNail;
                 }
             }
             gFirstPersonWoodWallTexture[index] = woodWallColor;
@@ -1045,6 +1104,21 @@ static void tileFirstPersonInitializeWallTextures()
                 gFirstPersonDoorWallTexture[index] = woodColors[woodBase];
             }
         }
+    }
+
+    for (int coordinate = 0; coordinate < kFirstPersonWallTextureSize; coordinate++) {
+        gFirstPersonMetalWallTexture[coordinate * kFirstPersonWallTextureSize
+            + kFirstPersonWallTextureSize - 1] =
+            gFirstPersonMetalWallTexture[coordinate * kFirstPersonWallTextureSize];
+        gFirstPersonMetalWallTexture[(kFirstPersonWallTextureSize - 1)
+                * kFirstPersonWallTextureSize + coordinate] =
+            gFirstPersonMetalWallTexture[coordinate];
+        gFirstPersonWoodWallTexture[coordinate * kFirstPersonWallTextureSize
+            + kFirstPersonWallTextureSize - 1] =
+            gFirstPersonWoodWallTexture[coordinate * kFirstPersonWallTextureSize];
+        gFirstPersonWoodWallTexture[(kFirstPersonWallTextureSize - 1)
+                * kFirstPersonWallTextureSize + coordinate] =
+            gFirstPersonWoodWallTexture[coordinate];
     }
 
     gFirstPersonWallTexturesInitialized = true;
@@ -1711,14 +1785,36 @@ static void tileRenderFirstPersonPreview()
             const int distanceShade = std::min(48, static_cast<int>(distance * 7.0));
             const int light = std::max(48, faceShade - distanceShade)
                 * ambientIntensity / LIGHT_INTENSITY_MAX;
-            const int wallRenderStep = type == 3 || type == 5 ? 1 : 2;
+            const int wallRenderStep =
+                type == 3 || type == 5 || material == MATERIAL_TYPE_WOOD ? 1 : 2;
             if (type == 5 && wallTop <= wallBottom) {
                 hasDoorCaps = true;
                 doorCapDepths[x] = { wallTop, wallBottom + 1, distance };
             }
+            const bool preShadeWoodColumn = material == MATERIAL_TYPE_WOOD
+                && type != 3 && type != 5
+                && wallBottom - wallTop + 1 >= kFirstPersonWallTextureSize;
+            std::array<unsigned char, kFirstPersonWallTextureSize> shadedWoodTextureRows;
+            if (preShadeWoodColumn) {
+                for (int textureY = 0; textureY < kFirstPersonWallTextureSize; textureY++) {
+                    const int textureIndex = textureY * kFirstPersonWallTextureSize + textureX;
+                    shadedWoodTextureRows[textureY] =
+                        intensityColorTable[gFirstPersonWoodWallTexture[textureIndex]][light];
+                }
+            }
             for (int y = wallTop; y <= wallBottom; y += wallRenderStep) {
+                if (preShadeWoodColumn) {
+                    int textureY = static_cast<int>(
+                        (y - unclippedWallTop) * kFirstPersonWallTextureSize / textureHeight);
+                    textureY %= kFirstPersonWallTextureSize;
+                    gTileWindowBuffer[y * gTileWindowPitch + x] =
+                        shadedWoodTextureRows[textureY];
+                    continue;
+                }
+
                 const bool brickTexture = type != 3 || y < doorSplitY;
                 const bool stoneWall = brickTexture && material == MATERIAL_TYPE_STONE;
+                const bool metalWall = brickTexture && material == MATERIAL_TYPE_METAL;
                 const bool woodWall = brickTexture && material == MATERIAL_TYPE_WOOD;
                 const bool leatherWall = brickTexture && material == MATERIAL_TYPE_LEATHER;
                 const auto& texture = brickTexture
@@ -1726,9 +1822,11 @@ static void tileRenderFirstPersonPreview()
                         ? gFirstPersonImportedStoneWallTexture
                         : leatherWall
                             ? gFirstPersonLeatherWallTexture
-                            : woodWall
-                                ? gFirstPersonWoodWallTexture
-                                : gFirstPersonStoneWallTexture
+                            : metalWall
+                                ? gFirstPersonMetalWallTexture
+                                : woodWall
+                                    ? gFirstPersonWoodWallTexture
+                                    : gFirstPersonStoneWallTexture
                     : gFirstPersonDoorWallTexture;
                 const double textureOffset = type == 3 && !brickTexture
                     ? y - doorSplitY
@@ -1742,7 +1840,7 @@ static void tileRenderFirstPersonPreview()
                 const int textureIndex = textureY * kFirstPersonWallTextureSize
                     + (leatherWall ? leatherTextureX : textureX);
                 const Color texel = brickTexture && useCaveWallTexture
-                        && !stoneWall && !woodWall && !leatherWall
+                        && !stoneWall && !metalWall && !woodWall && !leatherWall
                     ? gFirstPersonCaveWallTexture[textureIndex]
                     : texture[textureIndex];
                 const unsigned char color = intensityColorTable[texel][light];
