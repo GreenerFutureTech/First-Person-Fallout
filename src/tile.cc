@@ -1791,24 +1791,47 @@ static void tileRenderFirstPersonPreview()
                 hasDoorCaps = true;
                 doorCapDepths[x] = { wallTop, wallBottom + 1, distance };
             }
-            const bool preShadeWoodColumn = material == MATERIAL_TYPE_WOOD
-                && type != 3 && type != 5
-                && wallBottom - wallTop + 1 >= kFirstPersonWallTextureSize;
-            std::array<unsigned char, kFirstPersonWallTextureSize> shadedWoodTextureRows;
-            if (preShadeWoodColumn) {
+            const int wallRenderCount = wallBottom >= wallTop ? wallBottom - wallTop + 1 : 0;
+            const bool preShadeWallColumn = type != 3 && type != 5
+                && (wallRenderCount + wallRenderStep - 1) / wallRenderStep
+                    >= kFirstPersonWallTextureSize;
+            std::array<unsigned char, kFirstPersonWallTextureSize> shadedTextureRows;
+            if (preShadeWallColumn) {
+                const bool stoneWall = material == MATERIAL_TYPE_STONE;
+                const bool metalWall = material == MATERIAL_TYPE_METAL;
+                const bool woodWall = material == MATERIAL_TYPE_WOOD;
+                const bool leatherWall = material == MATERIAL_TYPE_LEATHER;
+                const bool caveWall = useCaveWallTexture
+                    && !stoneWall && !metalWall && !woodWall && !leatherWall;
+                const auto& wallTexture = caveWall
+                    ? gFirstPersonCaveWallTexture
+                    : stoneWall
+                        ? gFirstPersonImportedStoneWallTexture
+                        : leatherWall
+                            ? gFirstPersonLeatherWallTexture
+                            : metalWall
+                                ? gFirstPersonMetalWallTexture
+                                : woodWall
+                                    ? gFirstPersonWoodWallTexture
+                                    : gFirstPersonStoneWallTexture;
+                const int wallTextureX = leatherWall ? leatherTextureX : textureX;
                 for (int textureY = 0; textureY < kFirstPersonWallTextureSize; textureY++) {
-                    const int textureIndex = textureY * kFirstPersonWallTextureSize + textureX;
-                    shadedWoodTextureRows[textureY] =
-                        intensityColorTable[gFirstPersonWoodWallTexture[textureIndex]][light];
+                    const int textureIndex =
+                        textureY * kFirstPersonWallTextureSize + wallTextureX;
+                    shadedTextureRows[textureY] =
+                        intensityColorTable[wallTexture[textureIndex]][light];
                 }
             }
             for (int y = wallTop; y <= wallBottom; y += wallRenderStep) {
-                if (preShadeWoodColumn) {
+                if (preShadeWallColumn) {
                     int textureY = static_cast<int>(
                         (y - unclippedWallTop) * kFirstPersonWallTextureSize / textureHeight);
                     textureY %= kFirstPersonWallTextureSize;
-                    gTileWindowBuffer[y * gTileWindowPitch + x] =
-                        shadedWoodTextureRows[textureY];
+                    const unsigned char color = shadedTextureRows[textureY];
+                    gTileWindowBuffer[y * gTileWindowPitch + x] = color;
+                    if (wallRenderStep == 2 && y + 1 <= wallBottom) {
+                        gTileWindowBuffer[(y + 1) * gTileWindowPitch + x] = color;
+                    }
                     continue;
                 }
 
