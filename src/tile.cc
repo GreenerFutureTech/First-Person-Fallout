@@ -250,7 +250,13 @@ static void tileFirstPersonRenderExitGridMarker(
     int tile,
     const TileFirstPersonExitGridRenderContext* context);
 static void tileFirstPersonDrawCrosshair(double directionX, double directionY);
-static void tileFirstPersonDrawMoveMarker(double directionX, double directionY, int tile, Color color);
+static void tileFirstPersonDrawMoveMarker(
+    double cameraX,
+    double cameraY,
+    double directionX,
+    double directionY,
+    int tile,
+    Color color);
 static void tileFirstPersonDrawDiagnosticLine(int x1, int y1, int x2, int y2, Color color);
 static bool tileFirstPersonGetWorldPosition(int tile, double* x, double* y);
 static Rotation tileFirstPersonGetRotationToward(int tile, double targetX, double targetY);
@@ -297,6 +303,7 @@ static int gFirstPersonPreviewTopologyPosition = -1;
 static int gFirstPersonPreviewTopologyZoom = 0;
 static constexpr int kFirstPersonWallTextureSize = 64;
 static std::array<Color, kFirstPersonWallTextureSize * kFirstPersonWallTextureSize> gFirstPersonStoneWallTexture;
+static std::array<Color, kFirstPersonWallTextureSize * kFirstPersonWallTextureSize> gFirstPersonWoodWallTexture;
 static std::array<Color, kFirstPersonWallTextureSize * kFirstPersonWallTextureSize> gFirstPersonCaveWallTexture;
 static std::array<Color, kFirstPersonWallTextureSize * kFirstPersonWallTextureSize> gFirstPersonDoorWallTexture;
 static std::array<Color, kFirstPersonWallTextureSize * kFirstPersonWallTextureSize> gFirstPersonImportedStoneWallTexture;
@@ -989,6 +996,37 @@ static void tileFirstPersonInitializeWallTextures()
                 }
             }
 
+            const int woodBoard = y / 16;
+            const int woodBoardY = y % 16;
+            const unsigned int woodNoise = tileFirstPersonTextureNoise(x / 4, woodBoard, 211);
+            const int woodShade = (woodBoard
+                + static_cast<int>(tileFirstPersonTextureNoise(woodBoard, 0, 149) & 1)) % 4;
+            Color woodWallColor = woodColors[woodShade];
+            if (woodBoardY == 0 || woodBoardY == 15) {
+                woodWallColor = woodEdge;
+            } else if (woodBoardY == 1) {
+                woodWallColor = woodHighlight;
+            } else if ((woodNoise & 31) == 0) {
+                woodWallColor = woodColors[0];
+            }
+
+            const int jointX = (woodBoard & 1) != 0 ? 16 : 32;
+            if (x == jointX && woodBoardY > 1 && woodBoardY < 15) {
+                woodWallColor = woodEdge;
+            } else if (x == jointX + 1 && woodBoardY > 1 && woodBoardY < 15) {
+                woodWallColor = woodHighlight;
+            }
+            if (woodBoard % 3 == 1) {
+                const int knotX = 10 + (woodBoard * 23) % 40;
+                if (woodBoardY == 7 && x >= knotX - 1 && x <= knotX + 1) {
+                    woodWallColor = woodColors[0];
+                } else if ((woodBoardY == 6 || woodBoardY == 8)
+                    && x >= knotX - 2 && x <= knotX + 2) {
+                    woodWallColor = woodHighlight;
+                }
+            }
+            gFirstPersonWoodWallTexture[index] = woodWallColor;
+
             const int plankX = x & 15;
             const int plank = x / 16;
             const int woodBase = (plank + static_cast<int>(tileFirstPersonTextureNoise(plank, 0, 43) % 2)) % 4;
@@ -1440,6 +1478,13 @@ static void tileRenderFirstPersonPreview()
                             windowOrientation = wallOrientation;
                             windowDistance = hitDistance;
                             windowSide = side;
+                            if (x == gTileWindowWidth / 2
+                                && gFirstPersonPreviewCenterRayWallTile < 0) {
+                                gFirstPersonPreviewCenterRayWallTile =
+                                    mapY * gHexGridWidth + (gHexGridWidth - 1 - mapX);
+                                gFirstPersonPreviewCenterRayWallType = wallType;
+                                gFirstPersonPreviewCenterRayWallMaterial = cellMaterial;
+                            }
                         }
                     } else if (wallType == 5) {
                         if (doorCapDistance == std::numeric_limits<double>::infinity()) {
@@ -1450,7 +1495,8 @@ static void tileRenderFirstPersonPreview()
                     } else {
                         wallMaterial = cellMaterial;
                         wallDistance = hitDistance;
-                        if (x == gTileWindowWidth / 2) {
+                        if (x == gTileWindowWidth / 2
+                            && gFirstPersonPreviewCenterRayWallTile < 0) {
                             gFirstPersonPreviewCenterRayWallTile =
                                 mapY * gHexGridWidth + (gHexGridWidth - 1 - mapX);
                             gFirstPersonPreviewCenterRayWallType = wallType;
@@ -1523,6 +1569,13 @@ static void tileRenderFirstPersonPreview()
                             windowSide = wallEntryDistance >= cellEntryDistance - kIntersectionEpsilon
                                 ? nearX > nearY ? 0 : 1
                                 : side;
+                            if (x == gTileWindowWidth / 2
+                                && gFirstPersonPreviewCenterRayWallTile < 0) {
+                                gFirstPersonPreviewCenterRayWallTile =
+                                    mapY * gHexGridWidth + (gHexGridWidth - 1 - mapX);
+                                gFirstPersonPreviewCenterRayWallType = wallType;
+                                gFirstPersonPreviewCenterRayWallMaterial = cellMaterial;
+                            }
                         }
                     } else if (wallType == 5) {
                         if (doorCapDistance == std::numeric_limits<double>::infinity()) {
@@ -1535,7 +1588,8 @@ static void tileRenderFirstPersonPreview()
                     } else {
                         wallMaterial = cellMaterial;
                         wallDistance = hitDistance;
-                        if (x == gTileWindowWidth / 2) {
+                        if (x == gTileWindowWidth / 2
+                            && gFirstPersonPreviewCenterRayWallTile < 0) {
                             gFirstPersonPreviewCenterRayWallTile =
                                 mapY * gHexGridWidth + (gHexGridWidth - 1 - mapX);
                             gFirstPersonPreviewCenterRayWallType = wallType;
@@ -1665,13 +1719,16 @@ static void tileRenderFirstPersonPreview()
             for (int y = wallTop; y <= wallBottom; y += wallRenderStep) {
                 const bool brickTexture = type != 3 || y < doorSplitY;
                 const bool stoneWall = brickTexture && material == MATERIAL_TYPE_STONE;
+                const bool woodWall = brickTexture && material == MATERIAL_TYPE_WOOD;
                 const bool leatherWall = brickTexture && material == MATERIAL_TYPE_LEATHER;
                 const auto& texture = brickTexture
                     ? stoneWall
                         ? gFirstPersonImportedStoneWallTexture
                         : leatherWall
                             ? gFirstPersonLeatherWallTexture
-                            : gFirstPersonStoneWallTexture
+                            : woodWall
+                                ? gFirstPersonWoodWallTexture
+                                : gFirstPersonStoneWallTexture
                     : gFirstPersonDoorWallTexture;
                 const double textureOffset = type == 3 && !brickTexture
                     ? y - doorSplitY
@@ -1684,7 +1741,8 @@ static void tileRenderFirstPersonPreview()
                 textureY %= kFirstPersonWallTextureSize;
                 const int textureIndex = textureY * kFirstPersonWallTextureSize
                     + (leatherWall ? leatherTextureX : textureX);
-                const Color texel = brickTexture && useCaveWallTexture && !stoneWall && !leatherWall
+                const Color texel = brickTexture && useCaveWallTexture
+                        && !stoneWall && !woodWall && !leatherWall
                     ? gFirstPersonCaveWallTexture[textureIndex]
                     : texture[textureIndex];
                 const unsigned char color = intensityColorTable[texel][light];
@@ -1831,9 +1889,12 @@ static void tileRenderFirstPersonPreview()
     const unsigned int actorStart = profileFrame ? getTicks() : 0;
     objectVisitAll(tileFirstPersonRenderActor, &actorContext);
     const unsigned int actorEnd = profileFrame ? getTicks() : 0;
-    tileFirstPersonDrawMoveMarker(directionX, directionY, gFirstPersonPreviewMoveMarkerTile, COLOR_RED);
+    gameFirstPersonPreviewUpdateHover(false);
+    tileFirstPersonDrawMoveMarker(
+        cameraX, cameraY, directionX, directionY, gFirstPersonPreviewMoveMarkerTile, COLOR_RED);
     if (!gFirstPersonPreviewCursorCaptured) {
-        tileFirstPersonDrawMoveMarker(directionX, directionY, gFirstPersonPreviewHoverTile, COLOR_LIGHT_GREEN_3);
+        tileFirstPersonDrawMoveMarker(
+            cameraX, cameraY, directionX, directionY, gFirstPersonPreviewHoverTile, COLOR_LIGHT_GREEN_3);
     }
     tileFirstPersonDrawCrosshair(directionX, directionY);
     tileRenderFirstPersonTopologyOverlay();
@@ -4789,7 +4850,13 @@ static void tileFirstPersonDrawCrosshair(double directionX, double directionY)
     bufferDrawLine(gTileWindowBuffer, gTileWindowPitch, tipX, tipY, rightX, rightY, COLOR_LIGHT_GREEN_3);
 }
 
-static void tileFirstPersonDrawMoveMarker(double directionX, double directionY, int tile, Color color)
+static void tileFirstPersonDrawMoveMarker(
+    double cameraX,
+    double cameraY,
+    double directionX,
+    double directionY,
+    int tile,
+    Color color)
 {
     if (!tileIsValid(tile)
         || gDude == nullptr || gDude->elevation != gElevation) {
@@ -4797,11 +4864,8 @@ static void tileFirstPersonDrawMoveMarker(double directionX, double directionY, 
     }
 
     constexpr double kFieldOfViewScale = 0.66;
-    double cameraX;
-    double cameraY;
     double targetX;
     double targetY;
-    tileFirstPersonGetCameraPosition(gDude->tile, gDude->elevation, &cameraX, &cameraY);
     if (!tileFirstPersonGetWorldPosition(tile, &targetX, &targetY)) {
         return;
     }
@@ -5763,18 +5827,20 @@ void tileFirstPersonPreviewSetMoveMarkerTile(int tile)
 
     if (gFirstPersonPreviewMoveMarkerTile != tile) {
         gFirstPersonPreviewMoveMarkerTile = tile;
-        tileFirstPersonPreviewRefresh();
+        tileFirstPersonPreviewRequestRefresh();
     }
 }
 
-void tileFirstPersonPreviewSetHoverTile(int tile)
+void tileFirstPersonPreviewSetHoverTile(int tile, bool requestRefresh)
 {
     if (!gFirstPersonPreviewEnabled || !tileIsValid(tile)) {
         tile = -1;
     }
     if (gFirstPersonPreviewHoverTile != tile) {
         gFirstPersonPreviewHoverTile = tile;
-        tileFirstPersonPreviewRequestRefresh();
+        if (requestRefresh) {
+            tileFirstPersonPreviewRequestRefresh();
+        }
     }
 }
 

@@ -167,7 +167,20 @@ void gameHandleFirstPersonPreviewInput(int eventCode)
         }
     }
 
-    gameFirstPersonPreviewUpdateHover();
+    static int previousMouseX = -1;
+    static int previousMouseY = -1;
+    static bool previousCaptured = true;
+    int mouseX;
+    int mouseY;
+    mouseGetPosition(&mouseX, &mouseY);
+    const bool captured = mouseDeviceUsesRelativeMode();
+    if (captured != previousCaptured
+        || (!captured && (mouseX != previousMouseX || mouseY != previousMouseY))) {
+        tileFirstPersonPreviewRequestRefresh();
+    }
+    previousMouseX = mouseX;
+    previousMouseY = mouseY;
+    previousCaptured = captured;
 
     if (mouseDeviceUsesRelativeMode()) {
         int deltaX;
@@ -179,7 +192,7 @@ void gameHandleFirstPersonPreviewInput(int eventCode)
     }
 }
 
-void gameFirstPersonPreviewUpdateHover()
+void gameFirstPersonPreviewUpdateHover(bool requestRefresh)
 {
     int hoverTile = -1;
     if (tileFirstPersonPreviewIsEnabled() && !tileFirstPersonPreviewIsCursorCaptured()) {
@@ -188,14 +201,17 @@ void gameFirstPersonPreviewUpdateHover()
         mouseGetPosition(&mouseX, &mouseY);
         Rect rect;
         if (windowGetAtPoint(mouseX, mouseY) == gIsoWindow
-            && windowGetRect(gIsoWindow, &rect) == 0
-            && tileFirstPersonPreviewPickCritterAt(mouseX, mouseY) == nullptr
-            && tileFirstPersonPreviewPickObjectAt(mouseX, mouseY) == nullptr
-            && tileFirstPersonPreviewPickDoorAt(mouseX, mouseY) == nullptr) {
+            && windowGetRect(gIsoWindow, &rect) == 0) {
             hoverTile = tileFirstPersonPreviewPickGroundTileAt(mouseX - rect.left, mouseY - rect.top);
+            if (tileIsValid(hoverTile)
+                && (tileFirstPersonPreviewPickDoorAt(mouseX, mouseY) != nullptr
+                    || tileFirstPersonPreviewPickCritterAt(mouseX, mouseY) != nullptr
+                    || tileFirstPersonPreviewPickObjectAt(mouseX, mouseY) != nullptr)) {
+                hoverTile = -1;
+            }
         }
     }
-    tileFirstPersonPreviewSetHoverTile(hoverTile);
+    tileFirstPersonPreviewSetHoverTile(hoverTile, requestRefresh);
 }
 
 void gameToggleFirstPersonPreview()

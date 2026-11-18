@@ -2960,8 +2960,6 @@ static int mainClientViewer(const char* connectSpec)
         // is a pure mirror, so just repaint the whole iso window from current object
         // state each frame — simple and complete.
         tileWindowRefresh();
-        // Refresh hover after the world pass rebuilds the viewer's actor hit targets.
-        gameFirstPersonPreviewUpdateHover();
         tileFirstPersonPreviewFlushRefresh();
 
         renderPresent();
