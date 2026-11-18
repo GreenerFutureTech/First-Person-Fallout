@@ -1593,8 +1593,7 @@ static void tileRenderFirstPersonPreview()
                     if (wallType == 3
                         && FrmId(object).objectType() == OBJ_TYPE_SCENERY
                         && proto->scenery.type == SCENERY_TYPE_DOOR
-                        && (object->data.scenery.door.openFlags & DOOR_FLAG_OPEN) == 0
-                        && (object->flags & OBJECT_OPEN_DOOR) == OBJECT_NONE) {
+                        && (object->data.scenery.door.openFlags & DOOR_FLAG_OPEN) == 0) {
                         canInteract = true;
                     } else if (wallType == 4) {
                         const ObjectType objectType = FrmId(object).objectType();
@@ -2467,12 +2466,11 @@ static void tileFirstPersonGrayboxMarkObject(Object* object, void* context)
     const bool isDoor = objectType == OBJ_TYPE_SCENERY
         && hasProto
         && proto->scenery.type == SCENERY_TYPE_DOOR;
+    // A gate's closed frame can be nonzero; the door state is authoritative.
     const bool doorOpen = isDoor
-        && ((object->data.scenery.door.openFlags & DOOR_FLAG_OPEN) != 0
-            || (object->flags & OBJECT_OPEN_DOOR) != OBJECT_NONE
-            || object->frame != 0);
+        && (object->data.scenery.door.openFlags & DOOR_FLAG_OPEN) != 0;
     if (!halfHeightWall
-        && !doorOpen
+        && !isDoor
         && (object->flags & (OBJECT_NO_BLOCK | OBJECT_LIGHT_THRU)) != OBJECT_NONE) {
         return;
     }
@@ -5311,8 +5309,7 @@ static void tileFirstPersonTopologyMarkObject(Object* object, void* context)
         break;
     case OBJ_TYPE_SCENERY:
         if (hasProto && proto->scenery.type == SCENERY_TYPE_DOOR) {
-            const bool doorOpen = (object->data.scenery.door.openFlags & DOOR_FLAG_OPEN) != 0
-                || (object->flags & OBJECT_OPEN_DOOR) != OBJECT_NONE;
+            const bool doorOpen = (object->data.scenery.door.openFlags & DOOR_FLAG_OPEN) != 0;
             markerColor = doorOpen || (object->flags & OBJECT_NO_BLOCK) != OBJECT_NONE
                 ? COLOR_LIGHT_GREEN_3
                 : COLOR_LIGHT_RED;
