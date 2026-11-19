@@ -142,7 +142,8 @@ struct TileFirstPersonActorHitTarget {
 struct TileFirstPersonDoorHitTarget {
     Object* object;
     double depth;
-    int screenX;
+    int left;
+    int right;
 };
 
 struct TileFirstPersonObjectHitTarget {
@@ -1814,8 +1815,21 @@ static void tileRenderFirstPersonPreview()
                     Object* door = gFirstPersonPreviewClosedDoorObjects[doorIndex];
                     if (door != nullptr
                         && (door->data.scenery.door.openFlags & DOOR_FLAG_OPEN) == 0) {
-                        gFirstPersonPreviewDoorHitTargets.push_back(
-                            { door, wallDistance, x });
+                        bool found = false;
+                        for (TileFirstPersonDoorHitTarget& target :
+                            gFirstPersonPreviewDoorHitTargets) {
+                            if (target.object == door) {
+                                target.left = std::min(target.left, x);
+                                target.right = std::max(target.right, x + 1);
+                                target.depth = std::min(target.depth, wallDistance);
+                                found = true;
+                                break;
+                            }
+                        }
+                        if (!found) {
+                            gFirstPersonPreviewDoorHitTargets.push_back(
+                                { door, wallDistance, x, x + 1 });
+                        }
                     }
                 }
             }
@@ -3906,16 +3920,23 @@ static void tileFirstPersonSnapshotActorObject(Object* object, void* context)
     std::vector<Object*>* actors =
         static_cast<std::vector<Object*>*>(context);
     if (object->elevation != gElevation
+        || object == gDude
         || (object->flags & OBJECT_HIDDEN) != OBJECT_NONE
         || !tileIsValid(object->tile)) {
         return;
     }
 
     const ObjectType objectType = FrmId(object).objectType();
-    if (objectType == OBJ_TYPE_CRITTER
-        || objectType == OBJ_TYPE_ITEM
-        || objectType == OBJ_TYPE_SCENERY) {
+    if (objectType == OBJ_TYPE_CRITTER || objectType == OBJ_TYPE_ITEM) {
         actors->push_back(object);
+        return;
+    }
+    if (objectType == OBJ_TYPE_SCENERY) {
+        Proto* proto = nullptr;
+        if (protoGetProto(object, &proto) == 0
+            && proto->scenery.type != SCENERY_TYPE_DOOR) {
+            actors->push_back(object);
+        }
     }
 }
 
@@ -4891,8 +4912,24 @@ static bool tileFirstPersonGetWorldPosition(int tile, double* x, double* y)
         return false;
     }
 
-    *x = (gHexGridWidth - 1 - tile % gHexGridWidth) / 2.0 + 0.25;
-    *y = (tile / gHexGridWidth) / 2.0 + 0.25;
+    static int cachedGridWidth = -1;
+    static std::vector<double> cachedWorldX;
+    static std::vector<double> cachedWorldY;
+    if (cachedGridWidth != gHexGridWidth
+        || static_cast<int>(cachedWorldX.size()) != gHexGridSize) {
+        cachedGridWidth = gHexGridWidth;
+        cachedWorldX.assign(gHexGridSize, 0.0);
+        cachedWorldY.assign(gHexGridSize, 0.0);
+        for (int cachedTile = 0; cachedTile < gHexGridSize; cachedTile++) {
+            cachedWorldX[cachedTile] =
+                (gHexGridWidth - 1 - cachedTile % gHexGridWidth) / 2.0 + 0.25;
+            cachedWorldY[cachedTile] =
+                (cachedTile / gHexGridWidth) / 2.0 + 0.25;
+        }
+    }
+
+    *x = cachedWorldX[tile];
+    *y = cachedWorldY[tile];
     return true;
 }
 
@@ -6021,7 +6058,11 @@ Object* tileFirstPersonPreviewPickDoorAt(int screenX, int screenY)
     int pickedXDistance = std::numeric_limits<int>::max();
     double pickedDepth = std::numeric_limits<double>::infinity();
     for (const TileFirstPersonDoorHitTarget& target : gFirstPersonPreviewDoorHitTargets) {
-        const int xDistance = target.screenX > x ? target.screenX - x : x - target.screenX;
+        const int xDistance = x < target.left
+            ? target.left - x
+            : x >= target.right
+                ? x - target.right + 1
+                : 0;
         if (xDistance > 12
             || xDistance > pickedXDistance
             || (xDistance == pickedXDistance && target.depth >= pickedDepth)) {
