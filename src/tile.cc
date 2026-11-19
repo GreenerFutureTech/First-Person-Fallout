@@ -1787,10 +1787,11 @@ static void tileRenderFirstPersonPreview()
             }
             const double hitWorldX = cameraX + rayDirectionX * distance;
             const double hitWorldY = cameraY + rayDirectionY * distance;
-            const double wallCoordinate = orientation == TILE_FIRST_PERSON_WALL_ORIENTATION_NORTH_SOUTH
-                    ? hitWorldY
+            const double wallCoordinate =
+                orientation == TILE_FIRST_PERSON_WALL_ORIENTATION_NORTH_SOUTH
+                    ? wallSide == 0 ? hitWorldY : hitWorldX
                     : orientation == TILE_FIRST_PERSON_WALL_ORIENTATION_EAST_WEST
-                    ? hitWorldX
+                    ? wallSide == 1 ? hitWorldX : hitWorldY
                     : wallSide == 0 ? hitWorldY : hitWorldX;
             int textureX = static_cast<int>(floor(wallCoordinate * kFirstPersonWallTextureSize))
                 % kFirstPersonWallTextureSize;
