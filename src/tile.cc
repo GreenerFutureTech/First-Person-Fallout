@@ -215,10 +215,16 @@ struct TileFirstPersonExitGridRenderContext {
 
 static void tileSetBorder(int windowWidth, int windowHeight, int hexGridWidth, int hexGridHeight);
 
+struct FirstPersonArtSizeCacheEntry {
+    int width;
+    int height;
+};
 
 static void tileRenderFirstPersonPreview();
 static void tileRenderFirstPersonTopologyOverlay();
 static void tileFirstPersonInitializeWallTextures();
+static FirstPersonArtSizeCacheEntry tileFirstPersonGetArtSize(
+    unsigned int fid, int frame, Rotation rotation);
 static unsigned int tileFirstPersonTextureNoise(int x, int y, unsigned int seed);
 static void tileFirstPersonTopologyMarkObject(Object* object, void* context);
 static void tileFirstPersonSnapshotTopologyObject(Object* object, void* context);
@@ -907,6 +913,29 @@ static unsigned int tileFirstPersonTextureNoise(int x, int y, unsigned int seed)
     value *= 0x846CA68Bu;
     value ^= value >> 16;
     return value;
+}
+
+static FirstPersonArtSizeCacheEntry tileFirstPersonGetArtSize(
+    unsigned int fid, int frame, Rotation rotation)
+{
+    const uint64_t key = (static_cast<uint64_t>(fid) << 32)
+        | (static_cast<uint64_t>(static_cast<unsigned int>(frame)) << 3)
+        | static_cast<unsigned int>(rotation);
+    static std::unordered_map<uint64_t, FirstPersonArtSizeCacheEntry> cache;
+    const auto found = cache.find(key);
+    if (found != cache.end()) {
+        return found->second;
+    }
+
+    FirstPersonArtSizeCacheEntry result = { 0, 0 };
+    CacheEntry* cacheHandle = nullptr;
+    Art* art = artLock(FrmId(static_cast<int>(fid)), &cacheHandle);
+    if (art != nullptr) {
+        artGetSize(art, frame, rotation, &result.width, &result.height);
+        artUnlock(cacheHandle);
+    }
+    cache[key] = result;
+    return result;
 }
 
 static void tileFirstPersonInitializeWallTextures()
@@ -4157,60 +4186,54 @@ static void tileFirstPersonRenderActor(Object* object, void* context)
                 });
         }
 
-        CacheEntry* cacheHandle = nullptr;
-        Art* art = artLock(FrmId(object), &cacheHandle);
-        if (art != nullptr) {
-            int artWidth;
-            int artHeight;
-            if (artGetSize(art, object->frame, facingRotation, &artWidth, &artHeight) == 0) {
-                isTree = artHeight >= 120 && artHeight > artWidth * 1.25;
+        const FirstPersonArtSizeCacheEntry artSize =
+            tileFirstPersonGetArtSize(
+                FrmId(object).fid(), object->frame, facingRotation);
+        if (artSize.width > 0 && artSize.height > 0) {
+            const int artWidth = artSize.width;
+            const int artHeight = artSize.height;
+            isTree = artHeight >= 120 && artHeight > artWidth * 1.25;
 
-                isTree = artHeight >= 120 && artHeight > artWidth * 1.25;
+            const double aspect =
+                artWidth > 0
+                    ? static_cast<double>(artHeight) / artWidth
+                    : 1.0;
 
-                const double aspect =
-                    artWidth > 0
-                        ? static_cast<double>(artHeight) / artWidth
-                        : 1.0;
-
-                if (artHeight >= 120 || aspect > 2.5) {
-                    fallbackTallScenery = true;
-                    fallbackHeightScale = 1.8;
-                } else if (artHeight >= 70) {
-                    fallbackHeightScale = 0.8;
-                } else if (artWidth >= 80) {
-                    fallbackHeightScale = 0.7;
-                    fallbackWidthScale = 1.4;
-                }
-
-                // debugPrint(
-                //     "Scenery proto=%d size=%dx%d\n",
-                //     static_cast<int>(sceneryProtoId),
-                //     artWidth,
-                //     artHeight);
-
-            }
-            artUnlock(cacheHandle);
-
-            isTallScenery = isTallScenery || fallbackTallScenery;
-
-            isTinyScenery = isTinyScenery || fallbackTinyScenery;
-
-            if (!isWideScenery && fallbackWidthScale > 1.0) {
-                isWideScenery = true;
+            if (artHeight >= 120 || aspect > 2.5) {
+                fallbackTallScenery = true;
+                fallbackHeightScale = 1.8;
+            } else if (artHeight >= 70) {
+                fallbackHeightScale = 0.8;
+            } else if (artWidth >= 80) {
+                fallbackHeightScale = 0.7;
+                fallbackWidthScale = 1.4;
             }
 
+            // debugPrint(
+            //     "Scenery proto=%d size=%dx%d\n",
+            //     static_cast<int>(sceneryProtoId),
+            //     artWidth,
+            //     artHeight);
 
-            
-            // if (!isTallScenery
-            //     && artHeight >= 70
-            //     && artHeight > artWidth * 1.5) {
-            //     debugPrint(
-            //         "Tall candidate: proto=%d size=%dx%d\n",
-            //         static_cast<int>(sceneryProtoId),
-            //         artWidth,
-            //         artHeight);
-            // }
         }
+
+        isTallScenery = isTallScenery || fallbackTallScenery;
+
+        isTinyScenery = isTinyScenery || fallbackTinyScenery;
+
+        if (!isWideScenery && fallbackWidthScale > 1.0) {
+            isWideScenery = true;
+        }
+
+        // if (!isTallScenery
+        //     && artHeight >= 70
+        //     && artHeight > artWidth * 1.5) {
+        //     debugPrint(
+        //         "Tall candidate: proto=%d size=%dx%d\n",
+        //         static_cast<int>(sceneryProtoId),
+        //         artWidth,
+        //         artHeight);
+        // }
     }
 
 
