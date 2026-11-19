@@ -6,6 +6,8 @@
 #include <string.h>
 
 #include <algorithm>
+#include <array>
+#include <bitset>
 #include <cstdint>
 #include <unordered_map>
 #include <vector>
@@ -62,6 +64,12 @@ struct GpuBillboard {
     SDL_Rect clip;
     double depth;
     unsigned char lightModulation;
+    float u0;
+    float v0;
+    float u1;
+    float v1;
+    SDL_Rect source;
+    bool hasSource;
 };
 
 struct GpuBillboardTexture {
@@ -71,6 +79,18 @@ struct GpuBillboardTexture {
     int blackMaskColor;
     uint64_t paletteRevision;
     IndexedTexturePalette palette;
+};
+
+struct GpuFirstPersonWallTexture {
+    SDL_Texture* texture = nullptr;
+    uint64_t paletteRevision = 0;
+    std::bitset<COLOR_COUNT> usedColors;
+    std::array<unsigned char, COLOR_MAP_SIZE> palette {};
+};
+
+struct GpuFirstPersonWallTextureSet {
+    int size = 0;
+    std::array<std::array<GpuFirstPersonWallTexture, COLOR_COUNT>, 2> textures {};
 };
 
 enum class GpuOverlayType {
@@ -95,6 +115,7 @@ static bool gGpuHasCursor = false;
 static SDL_Texture* gGpuIndexedOverlayTexture = nullptr;
 static SDL_Rect gGpuIndexedOverlayRect {};
 static std::unordered_map<const unsigned char*, GpuBillboardTexture> gGpuBillboardTextures;
+static std::unordered_map<const Color*, GpuFirstPersonWallTextureSet> gGpuFirstPersonWallTextures;
 static unsigned char gGpuPalette[256 * 3];
 static uint64_t gGpuPaletteRevision = 0;
 static unsigned char gGpuBillboardLightModulation = 255;
@@ -140,6 +161,159 @@ bool screenSupportsGpuFirstPersonPass()
 
     return (rendererInfo.flags & SDL_RENDERER_TARGETTEXTURE) != 0
         && (rendererInfo.flags & SDL_RENDERER_ACCELERATED) != 0;
+}
+
+static void gpuFirstPersonDestroyWallTextureSet(GpuFirstPersonWallTextureSet& textureSet)
+{
+    for (auto& textureSetByRepeat : textureSet.textures) {
+        for (GpuFirstPersonWallTexture& texture : textureSetByRepeat) {
+            if (texture.texture != nullptr) {
+                SDL_DestroyTexture(texture.texture);
+                texture.texture = nullptr;
+            }
+            texture.paletteRevision = 0;
+            texture.usedColors.reset();
+        }
+    }
+}
+
+static SDL_Texture* gpuFirstPersonGetWallTexture(
+    const Color* pixels, int textureSize, int light, bool repeatTextureTwice)
+{
+    GpuFirstPersonWallTextureSet& textureSet = gGpuFirstPersonWallTextures[pixels];
+    if (textureSet.size != textureSize) {
+        gpuFirstPersonDestroyWallTextureSet(textureSet);
+        textureSet.size = textureSize;
+    }
+
+    GpuFirstPersonWallTexture& wallTexture =
+        textureSet.textures[repeatTextureTwice ? 1 : 0][light];
+    if (wallTexture.texture != nullptr) {
+        bool paletteMatches = wallTexture.paletteRevision == gGpuPaletteRevision;
+        if (!paletteMatches) {
+            paletteMatches = true;
+            for (int color = 0; color < COLOR_COUNT; color++) {
+                if (!wallTexture.usedColors.test(color)) {
+                    continue;
+                }
+                const int paletteIndex = color * COLOR_COMPONENTS_RGB;
+                if (memcmp(wallTexture.palette.data() + paletteIndex,
+                        gGpuPalette + paletteIndex, COLOR_COMPONENTS_RGB) != 0) {
+                    paletteMatches = false;
+                    break;
+                }
+            }
+        }
+        if (paletteMatches) {
+            wallTexture.paletteRevision = gGpuPaletteRevision;
+            memcpy(wallTexture.palette.data(), gGpuPalette, COLOR_MAP_SIZE);
+            return wallTexture.texture;
+        }
+        SDL_DestroyTexture(wallTexture.texture);
+        wallTexture.texture = nullptr;
+    }
+
+    const int textureHeight = textureSize * (repeatTextureTwice ? 2 : 1);
+    wallTexture.texture = SDL_CreateTexture(gSdlRenderer, SDL_PIXELFORMAT_ARGB8888,
+        SDL_TEXTUREACCESS_STATIC, textureSize, textureHeight);
+    if (wallTexture.texture == nullptr) {
+        return nullptr;
+    }
+
+    static std::vector<uint32_t> rgba;
+    rgba.resize(static_cast<size_t>(textureSize) * textureHeight);
+    wallTexture.usedColors.reset();
+    for (int y = 0; y < textureHeight; y++) {
+        const int textureY = y % textureSize;
+        for (int x = 0; x < textureSize; x++) {
+            const int sourceIndex = textureY * textureSize + x;
+            const size_t index = static_cast<size_t>(y) * textureSize + x;
+            const Color color = intensityColorTable[pixels[sourceIndex]][light];
+            wallTexture.usedColors.set(color);
+            const int paletteIndex = static_cast<int>(color) * COLOR_COMPONENTS_RGB;
+            rgba[index] = 0xFF000000u
+                | (static_cast<uint32_t>(gGpuPalette[paletteIndex]) << 18)
+                | (static_cast<uint32_t>(gGpuPalette[paletteIndex + 1]) << 10)
+                | (static_cast<uint32_t>(gGpuPalette[paletteIndex + 2]) << 2);
+        }
+    }
+    if (SDL_UpdateTexture(wallTexture.texture, nullptr, rgba.data(),
+            textureSize * static_cast<int>(sizeof(uint32_t))) != 0) {
+        SDL_DestroyTexture(wallTexture.texture);
+        wallTexture.texture = nullptr;
+        return nullptr;
+    }
+
+    SDL_SetTextureBlendMode(wallTexture.texture, SDL_BLENDMODE_NONE);
+#if SDL_VERSION_ATLEAST(2, 0, 12)
+    SDL_SetTextureScaleMode(wallTexture.texture, SDL_ScaleModeNearest);
+#endif
+    wallTexture.paletteRevision = gGpuPaletteRevision;
+    memcpy(wallTexture.palette.data(), gGpuPalette, COLOR_MAP_SIZE);
+    return wallTexture.texture;
+}
+
+bool gpuFirstPersonSubmitWallColumn(const Color* pixels, int textureSize,
+    int textureX, unsigned char light, int x, int top, int bottom,
+    double textureOrigin, double textureScale, double depth)
+{
+#if SDL_VERSION_ATLEAST(2, 0, 18)
+    if (!gSdlRendererHardwareAccelerated || gSdlRenderer == nullptr
+        || pixels == nullptr || textureSize <= 0
+        || textureX < 0 || textureX >= textureSize
+        || top > bottom || textureScale <= 0.0) {
+        return false;
+    }
+
+    SDL_Texture* texture = gpuFirstPersonGetWallTexture(
+        pixels, textureSize, light, true);
+    if (texture == nullptr) {
+        return false;
+    }
+
+    const float u = (textureX + 0.5f) / textureSize;
+    const double verticalScale = textureScale * 2.0;
+    const float v0 = static_cast<float>((top - textureOrigin - 0.5) / verticalScale);
+    const float v1 = static_cast<float>((bottom + 1 - textureOrigin - 0.5) / verticalScale);
+    const int textureHeight = textureSize * 2;
+    const int sourceTop = std::clamp(
+        static_cast<int>(floor(v0 * textureHeight)), 0, textureHeight - 1);
+    const int sourceBottom = std::clamp(
+        static_cast<int>(ceil(v1 * textureHeight)), sourceTop + 1, textureHeight);
+    const SDL_Rect destination { x, top, 1, bottom - top + 1 };
+    const SDL_Rect source {
+        textureX,
+        sourceTop,
+        1,
+        sourceBottom - sourceTop,
+    };
+    gGpuBillboards.push_back({
+        texture,
+        destination,
+        destination,
+        depth,
+        255,
+        u,
+        v0,
+        u,
+        v1,
+        source,
+        true,
+    });
+    return true;
+#else
+    (void)pixels;
+    (void)textureSize;
+    (void)textureX;
+    (void)light;
+    (void)x;
+    (void)top;
+    (void)bottom;
+    (void)textureOrigin;
+    (void)textureScale;
+    (void)depth;
+    return false;
+#endif
 }
 
 bool screenHasOpenGLContext()
@@ -351,7 +525,8 @@ void gpuBillboardSubmit(const unsigned char* pixels, int width, int height,
 
     if (!gGpuBillboards.empty()) {
         GpuBillboard& previous = gGpuBillboards.back();
-        const bool sameBillboard = previous.texture == cachedTexture->texture
+        const bool sameBillboard = !previous.hasSource
+            && previous.texture == cachedTexture->texture
             && previous.destination.x == destination.x
             && previous.destination.y == destination.y
             && previous.destination.w == destination.w
@@ -373,6 +548,12 @@ void gpuBillboardSubmit(const unsigned char* pixels, int width, int height,
         clip,
         depth,
         lightModulation,
+        0.0f,
+        0.0f,
+        1.0f,
+        1.0f,
+        {},
+        false,
     });
 }
 
@@ -817,10 +998,8 @@ static bool createRenderer(int width, int height)
             rendererInfo.name != nullptr ? rendererInfo.name : "unknown",
             gSdlRendererHardwareAccelerated ? "accelerated" : "software",
             (rendererInfo.flags & SDL_RENDERER_TARGETTEXTURE) != 0 ? "yes" : "no");
-        debugPrint("GPU first-person backend: %s\n",
-            screenSupportsGpuFirstPersonPass() && screenHasOpenGLContext()
-                ? "available for isolated shader integration"
-                : "CPU fallback");
+        debugPrint("GPU first-person wall pass: %s\n",
+            screenSupportsGpuFirstPersonPass() ? "opaque walls use SDL geometry" : "CPU fallback");
     }
 
     if (SDL_RenderSetLogicalSize(gSdlRenderer, width, height) != 0) {
@@ -859,6 +1038,10 @@ static void destroyRenderer()
         SDL_DestroyTexture(entry.second.texture);
     }
     gGpuBillboardTextures.clear();
+    for (auto& entry : gGpuFirstPersonWallTextures) {
+        gpuFirstPersonDestroyWallTextureSet(entry.second);
+    }
+    gGpuFirstPersonWallTextures.clear();
     gSdlRendererHardwareAccelerated = false;
     if (gSdlTextureSurface != nullptr) {
         SDL_FreeSurface(gSdlTextureSurface);
@@ -963,7 +1146,7 @@ void renderPresent()
         });
     SDL_Rect activeClip {};
     bool hasActiveClip = false;
-    for (const GpuBillboard& billboard : gGpuBillboards) {
+    const auto copyBillboard = [&](const GpuBillboard& billboard) {
         const bool clipChanged = !hasActiveClip
             || activeClip.x != billboard.clip.x
             || activeClip.y != billboard.clip.y
@@ -976,7 +1159,64 @@ void renderPresent()
         }
         SDL_SetTextureColorMod(billboard.texture, billboard.lightModulation,
             billboard.lightModulation, billboard.lightModulation);
-        SDL_RenderCopy(gSdlRenderer, billboard.texture, nullptr, &billboard.destination);
+        SDL_RenderCopy(gSdlRenderer, billboard.texture,
+            billboard.hasSource ? &billboard.source : nullptr, &billboard.destination);
+    };
+    for (size_t first = 0; first < gGpuBillboards.size();) {
+        const GpuBillboard& billboard = gGpuBillboards[first];
+        if (!billboard.hasSource) {
+            copyBillboard(billboard);
+            first++;
+            continue;
+        }
+
+#if SDL_VERSION_ATLEAST(2, 0, 18)
+        size_t end = first + 1;
+        while (end < gGpuBillboards.size() && end - first < 4096
+            && gGpuBillboards[end].hasSource
+            && gGpuBillboards[end].texture == billboard.texture) {
+            end++;
+        }
+        if (hasActiveClip) {
+            SDL_RenderSetClipRect(gSdlRenderer, nullptr);
+            hasActiveClip = false;
+        }
+        static std::vector<SDL_Vertex> vertices;
+        static std::vector<int> indices;
+        vertices.clear();
+        indices.clear();
+        vertices.reserve((end - first) * 4);
+        indices.reserve((end - first) * 6);
+        const SDL_Color white { 255, 255, 255, 255 };
+        for (size_t index = first; index < end; index++) {
+            const GpuBillboard& wallColumn = gGpuBillboards[index];
+            const float left = static_cast<float>(wallColumn.destination.x);
+            const float top = static_cast<float>(wallColumn.destination.y);
+            const float right = static_cast<float>(
+                wallColumn.destination.x + wallColumn.destination.w);
+            const float bottom = static_cast<float>(
+                wallColumn.destination.y + wallColumn.destination.h);
+            const int base = static_cast<int>(vertices.size());
+            vertices.push_back({ { left, top }, white, { wallColumn.u0, wallColumn.v0 } });
+            vertices.push_back({ { right, top }, white, { wallColumn.u1, wallColumn.v0 } });
+            vertices.push_back({ { right, bottom }, white, { wallColumn.u1, wallColumn.v1 } });
+            vertices.push_back({ { left, bottom }, white, { wallColumn.u0, wallColumn.v1 } });
+            for (int offset : { 0, 1, 2, 0, 2, 3 }) {
+                indices.push_back(base + offset);
+            }
+        }
+        if (SDL_RenderGeometry(gSdlRenderer, billboard.texture, vertices.data(),
+                static_cast<int>(vertices.size()), indices.data(),
+                static_cast<int>(indices.size())) != 0) {
+            for (size_t index = first; index < end; index++) {
+                copyBillboard(gGpuBillboards[index]);
+            }
+        }
+        first = end;
+#else
+        copyBillboard(billboard);
+        first++;
+#endif
     }
     if (hasActiveClip) {
         SDL_RenderSetClipRect(gSdlRenderer, nullptr);

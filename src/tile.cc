@@ -1207,10 +1207,35 @@ static bool tileFirstPersonMapUsesCaveSkybox(Map map)
     }
 }
 
+static int tileFirstPersonTextureRow(int y, double top, double textureHeight)
+{
+    return static_cast<int>(
+        (y - top) * kFirstPersonWallTextureSize / textureHeight);
+}
+
+static int tileFirstPersonTextureRunEnd(
+    int y, int bottom, double top, double textureHeight)
+{
+    const int row = tileFirstPersonTextureRow(y, top, textureHeight);
+    const double edge = top + (row + 1.0) * textureHeight / kFirstPersonWallTextureSize;
+    int end = static_cast<int>(std::clamp(std::ceil(edge),
+        static_cast<double>(y + 1), static_cast<double>(bottom)));
+    while (end > y + 1 && tileFirstPersonTextureRow(
+               end - 1, top, textureHeight) > row) {
+        --end;
+    }
+    while (end < bottom && tileFirstPersonTextureRow(
+               end, top, textureHeight) == row) {
+        ++end;
+    }
+    return end;
+}
+
 static void tileRenderFirstPersonPreview()
 {
     constexpr double kPi = 3.14159265358979323846;
     constexpr double kFieldOfViewScale = 0.66;
+    constexpr int kFirstPersonTextureRunMinimumScale = kFirstPersonWallTextureSize * 4;
     const bool profileFrame = settings.debug.show_fps;
     const unsigned int frameStart = profileFrame ? getTicks() : 0;
     const int ambientIntensity = lightGetAmbientIntensity();
@@ -1232,6 +1257,7 @@ static void tileRenderFirstPersonPreview()
     }
 
     tileFirstPersonInitializeWallTextures();
+    const bool gpuOpaqueWallPass = screenSupportsGpuFirstPersonPass();
     gFirstPersonPreviewDoorHitTargets.clear();
 
     const int horizonY = tileFirstPersonPreviewGetHorizonY();
@@ -1791,6 +1817,40 @@ static void tileRenderFirstPersonPreview()
                 hasDoorCaps = true;
                 doorCapDepths[x] = { wallTop, wallBottom + 1, distance };
             }
+            if (gpuOpaqueWallPass && type == 1
+                && windowDistance == std::numeric_limits<double>::infinity()
+                && doorCapDistance == std::numeric_limits<double>::infinity()) {
+                const bool stoneWall = material == MATERIAL_TYPE_STONE;
+                const bool metalWall = material == MATERIAL_TYPE_METAL;
+                const bool woodWall = material == MATERIAL_TYPE_WOOD;
+                const bool leatherWall = material == MATERIAL_TYPE_LEATHER;
+                const bool caveWall = useCaveWallTexture
+                    && !stoneWall && !metalWall && !woodWall && !leatherWall;
+                const auto& wallTexture = caveWall
+                    ? gFirstPersonCaveWallTexture
+                    : stoneWall
+                        ? gFirstPersonImportedStoneWallTexture
+                        : leatherWall
+                            ? gFirstPersonLeatherWallTexture
+                            : metalWall
+                                ? gFirstPersonMetalWallTexture
+                                : woodWall
+                                    ? gFirstPersonWoodWallTexture
+                                    : gFirstPersonStoneWallTexture;
+                if (gpuFirstPersonSubmitWallColumn(
+                        wallTexture.data(),
+                        kFirstPersonWallTextureSize,
+                        textureX,
+                        static_cast<unsigned char>(light),
+                        x,
+                        wallTop,
+                        wallBottom,
+                        unclippedWallTop,
+                        textureHeight,
+                        distance)) {
+                    return;
+                }
+            }
             const int wallRenderCount = wallBottom >= wallTop ? wallBottom - wallTop + 1 : 0;
             const bool preShadeWallColumn = type != 3 && type != 5
                 && (wallRenderCount + wallRenderStep - 1) / wallRenderStep
@@ -1822,16 +1882,20 @@ static void tileRenderFirstPersonPreview()
                         intensityColorTable[wallTexture[textureIndex]][light];
                 }
             }
-            for (int y = wallTop; y <= wallBottom; y += wallRenderStep) {
+            for (int y = wallTop; y <= wallBottom;) {
                 if (preShadeWallColumn) {
-                    int textureY = static_cast<int>(
-                        (y - unclippedWallTop) * kFirstPersonWallTextureSize / textureHeight);
+                    int textureY = tileFirstPersonTextureRow(
+                        y, unclippedWallTop, textureHeight);
                     textureY %= kFirstPersonWallTextureSize;
                     const unsigned char color = shadedTextureRows[textureY];
-                    gTileWindowBuffer[y * gTileWindowPitch + x] = color;
-                    if (wallRenderStep == 2 && y + 1 <= wallBottom) {
-                        gTileWindowBuffer[(y + 1) * gTileWindowPitch + x] = color;
+                    const int runEnd = textureHeight >= kFirstPersonTextureRunMinimumScale
+                        ? tileFirstPersonTextureRunEnd(
+                              y, wallBottom + 1, unclippedWallTop, textureHeight)
+                        : std::min(wallBottom + 1, y + wallRenderStep);
+                    for (int row = y; row < runEnd; row++) {
+                        gTileWindowBuffer[row * gTileWindowPitch + x] = color;
                     }
+                    y = runEnd;
                     continue;
                 }
 
@@ -1871,6 +1935,7 @@ static void tileRenderFirstPersonPreview()
                 if (wallRenderStep == 2 && y + 1 <= wallBottom) {
                     gTileWindowBuffer[(y + 1) * gTileWindowPitch + x] = color;
                 }
+                y += wallRenderStep;
             }
         };
         if (windowDistance != std::numeric_limits<double>::infinity()

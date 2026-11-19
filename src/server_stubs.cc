@@ -783,6 +783,15 @@ Window* windowGetWindow(int win) { (void)win; return nullptr; }
 int windowGetAtPoint(int x, int y) { (void)x; (void)y; return -1; }
 void windowFill(int win, int x, int y, int width, int height, ColorWithFlags color) { serverStubAbort("windowFill"); }
 bool screenIsHardwareAccelerated() { return false; }
+bool screenSupportsGpuFirstPersonPass() { return false; }
+bool gpuFirstPersonSubmitWallColumn(const Color* pixels, int textureSize,
+    int textureX, unsigned char light, int x, int top, int bottom,
+    double textureOrigin, double textureScale, double depth)
+{
+    (void)pixels; (void)textureSize; (void)textureX; (void)light; (void)x;
+    (void)top; (void)bottom; (void)textureOrigin; (void)textureScale; (void)depth;
+    return false;
+}
 int screenGetVisibleHeight() { return kHeadlessScreenHeight; }
 int windowSetFont(int a1) { serverStubAbort("windowSetFont"); }
 int windowSetHighlightColor(float a1, float a2, float a3) { serverStubAbort("windowSetHighlightColor"); }

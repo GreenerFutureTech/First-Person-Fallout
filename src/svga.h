@@ -5,6 +5,7 @@
 
 #include <SDL.h>
 
+#include "color.h"
 #include "fps_limiter.h"
 #include "geometry.h"
 
@@ -59,6 +60,9 @@ bool screenIsExclusiveFullscreen();
 bool screenIsHardwareAccelerated();
 const char* screenGetRendererName();
 bool screenSupportsGpuFirstPersonPass();
+bool gpuFirstPersonSubmitWallColumn(const Color* pixels, int textureSize,
+    int textureX, unsigned char light, int x, int top, int bottom,
+    double textureOrigin, double textureScale, double depth);
 bool screenHasOpenGLContext();
 void gpuBillboardBeginFrame(unsigned char lightModulation);
 void gpuBillboardMarkSceneComplete();
