@@ -100,6 +100,8 @@ struct TileFirstPersonGrayboxRenderContext {
     unsigned char* wallCells;
     unsigned char* wallOrientations;
     MaterialType* wallMaterials;
+    Object** closedDoorObjects;
+    Object** doorObjects;
     std::vector<int>* exitGridTiles;
     const std::vector<int>* templeWallAreaLandmarkTiles;
 };
@@ -335,6 +337,8 @@ static std::vector<TileFirstPersonDoorHitTarget> gFirstPersonPreviewDoorHitTarge
 static std::vector<unsigned char> gFirstPersonPreviewWallCells;
 static std::vector<unsigned char> gFirstPersonPreviewWallOrientations;
 static std::vector<MaterialType> gFirstPersonPreviewWallMaterials;
+static std::vector<Object*> gFirstPersonPreviewClosedDoorObjects;
+static std::vector<Object*> gFirstPersonPreviewDoorObjects;
 static int gFirstPersonPreviewCenterRayWallTile = -1;
 static unsigned char gFirstPersonPreviewCenterRayWallType = 0;
 static MaterialType gFirstPersonPreviewCenterRayWallMaterial = MATERIAL_TYPE_INVALID;
@@ -1276,9 +1280,19 @@ static void tileRenderFirstPersonPreview()
         gTileWindowPitch,
         COLOR_DULL_BROWN);
 
-    gFirstPersonPreviewWallCells.assign(gHexGridSize, 0);
-    gFirstPersonPreviewWallOrientations.assign(gHexGridSize, 0);
-    gFirstPersonPreviewWallMaterials.assign(gHexGridSize, MATERIAL_TYPE_INVALID);
+    static int wallCacheMap = -1;
+    static MapElevation wallCacheElevation = ELEVATION_INVALID;
+    static unsigned int wallCacheWorldRevision = 0;
+    const bool wallCacheChanged = wallCacheMap != static_cast<int>(gMapHeader.index)
+        || wallCacheElevation != gElevation
+        || wallCacheWorldRevision != objectGetWorldRevision();
+    if (wallCacheChanged) {
+        gFirstPersonPreviewWallCells.assign(gHexGridSize, 0);
+        gFirstPersonPreviewWallOrientations.assign(gHexGridSize, 0);
+        gFirstPersonPreviewWallMaterials.assign(gHexGridSize, MATERIAL_TYPE_INVALID);
+        gFirstPersonPreviewClosedDoorObjects.assign(gHexGridSize, nullptr);
+        gFirstPersonPreviewDoorObjects.assign(gHexGridSize, nullptr);
+    }
     gFirstPersonPreviewExitGridTiles.clear();
     static int arroyoMonumentMap = -1;
     static int arroyoMonumentElevation = -1;
@@ -1311,12 +1325,31 @@ static void tileRenderFirstPersonPreview()
         gFirstPersonPreviewWallCells.data(),
         gFirstPersonPreviewWallOrientations.data(),
         gFirstPersonPreviewWallMaterials.data(),
+        gFirstPersonPreviewClosedDoorObjects.data(),
+        gFirstPersonPreviewDoorObjects.data(),
         &gFirstPersonPreviewExitGridTiles,
         gMapHeader.index == MAP_ARROYO_TEMPLE ? &templeWallAreaLandmarkTiles : nullptr,
     };
-    objectVisitAll(tileFirstPersonGrayboxMarkObject, &context);
+    if (wallCacheChanged) {
+        gFirstPersonPreviewExitGridTiles.clear();
+        objectVisitAll(tileFirstPersonGrayboxMarkObject, &context);
+        wallCacheMap = static_cast<int>(gMapHeader.index);
+        wallCacheElevation = gElevation;
+        wallCacheWorldRevision = objectGetWorldRevision();
+    }
     if (gMapHeader.index == MAP_ARROYO_TEMPLE) {
         tileFirstPersonMarkTempleBlockedAreaWalls(&context);
+    }
+    for (int index = 0; index < gHexGridSize; index++) {
+        Object* door = gFirstPersonPreviewDoorObjects[index];
+        if (door == nullptr) {
+            gFirstPersonPreviewClosedDoorObjects[index] = nullptr;
+            continue;
+        }
+        const bool doorOpen = (door->data.scenery.door.openFlags & DOOR_FLAG_OPEN) != 0
+            || (door->flags & OBJECT_OPEN_DOOR) != OBJECT_NONE;
+        gFirstPersonPreviewWallCells[index] = doorOpen ? 5 : 3;
+        gFirstPersonPreviewClosedDoorObjects[index] = doorOpen ? nullptr : door;
     }
     std::sort(gFirstPersonPreviewExitGridTiles.begin(), gFirstPersonPreviewExitGridTiles.end());
     gFirstPersonPreviewExitGridTiles.erase(
@@ -1737,33 +1770,16 @@ static void tileRenderFirstPersonPreview()
             side = windowSide;
         }
         if (wallType == 3 || wallType == 4) {
-            const int hexColumn = gHexGridWidth - 1 - mapX;
-            const int doorTile = mapY * gHexGridWidth + hexColumn;
-            Object* object = objectFindFirstAtLocation(gElevation, doorTile);
-            while (object != nullptr) {
-                Proto* proto = nullptr;
-                bool canInteract = false;
-                if (protoGetProto(object, &proto) == 0) {
-                    if (wallType == 3
-                        && FrmId(object).objectType() == OBJ_TYPE_SCENERY
-                        && proto->scenery.type == SCENERY_TYPE_DOOR
-                        && (object->data.scenery.door.openFlags & DOOR_FLAG_OPEN) == 0) {
-                        canInteract = true;
-                    } else if (wallType == 4) {
-                        const ObjectType objectType = FrmId(object).objectType();
-                        canInteract = (objectType == OBJ_TYPE_ITEM && proto->item.type == ITEM_TYPE_CONTAINER)
-                            || (objectType == OBJ_TYPE_SCENERY && _obj_action_can_use(object));
+            if (wallType == 3) {
+                const int doorIndex = mapY * gHexGridWidth + mapX;
+                if (doorIndex >= 0 && doorIndex < gHexGridSize) {
+                    Object* door = gFirstPersonPreviewClosedDoorObjects[doorIndex];
+                    if (door != nullptr
+                        && (door->data.scenery.door.openFlags & DOOR_FLAG_OPEN) == 0) {
+                        gFirstPersonPreviewDoorHitTargets.push_back(
+                            { door, wallDistance, x });
                     }
                 }
-                if (canInteract) {
-                    if (wallType == 3) {
-                        gFirstPersonPreviewDoorHitTargets.push_back({ object, wallDistance, x });
-                    } else {
-                        bool alreadyTracked = false;
-                    }
-                    break;
-                }
-                object = objectFindNextAtLocation();
             }
         }
         const auto renderWall = [&](unsigned char type, MaterialType material, double distance,
@@ -2775,6 +2791,12 @@ static void tileFirstPersonGrayboxMarkObject(Object* object, void* context)
             objectType == OBJ_TYPE_WALL && hasProto
             ? proto->wall.material
             : MATERIAL_TYPE_INVALID;
+        if (wallType == 3) {
+            renderContext->closedDoorObjects[renderHexTile] = object;
+        }
+        if (wallType == 3 || wallType == 5) {
+            renderContext->doorObjects[renderHexTile] = object;
+        }
     }
 }
 

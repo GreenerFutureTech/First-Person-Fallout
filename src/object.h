@@ -77,6 +77,7 @@ Object* objectFindNextAtElevation();
 Object* objectFindFirstAtLocation(MapElevation elevation, int tile);
 Object* objectFindNextAtLocation();
 void objectVisitAll(ObjectVisitorProc* visitor, void* context);
+unsigned int objectGetWorldRevision();
 void objectGetRect(Object* obj, Rect* rect);
 bool _obj_occupied(int tile_num, MapElevation elev);
 Object* _obj_blocking_at(Object* excludeObj, int tile_num, MapElevation elev);

@@ -133,6 +133,7 @@ int* _offsetModTable = nullptr;
 //
 // 0x519628 floatingObjects
 ObjectListNode* gObjectListHead = nullptr;
+static unsigned int gObjectWorldRevision = 0;
 
 // 0x51962C centerToUpperLeft
 static int _centerToUpperLeft = 0;
@@ -1443,6 +1444,7 @@ int objectSetLocation(Object* obj, int tile, MapElevation elevation, Rect* rect)
     if (_obj_connect_to_tile(node, tile, elevation, rect) == -1) {
         return -1;
     }
+    gObjectWorldRevision++;
 
     // MP_PROTOCOL.md §4 move: tile/elevation is now committed. The per-tile
     // stream is coalesced into a path event downstream; suppressed during map
@@ -1928,6 +1930,7 @@ int objectShow(Object* obj, Rect* rect)
 
     obj->flags &= ~OBJECT_HIDDEN;
     obj->outline &= ~OUTLINE_DISABLED;
+    gObjectWorldRevision++;
 
     if (_obj_adjust_light(obj, 0, rect) == -1) {
         if (rect != nullptr) {
@@ -1964,6 +1967,7 @@ int objectHide(Object* object, Rect* rect)
     }
 
     object->flags |= OBJECT_HIDDEN;
+    gObjectWorldRevision++;
 
     if (objectHasOutline(object)) {
         object->outline |= OUTLINE_DISABLED;
@@ -2099,6 +2103,7 @@ int objectDestroy(Object* object, Rect* rect)
             return -1;
         }
 
+        gObjectWorldRevision++;
         return 0;
     }
 
@@ -2113,6 +2118,7 @@ int objectDestroy(Object* object, Rect* rect)
         return -1;
     }
 
+    gObjectWorldRevision++;
     return 0;
 }
 
@@ -2224,6 +2230,7 @@ Object* objectGetOwner(Object* object)
 // 0x48B318 obj_remove_all
 void _obj_remove_all()
 {
+    gObjectWorldRevision++;
     ObjectListNode* node;
     ObjectListNode* prev;
     ObjectListNode* next;
@@ -2316,6 +2323,11 @@ Object* objectFindNext()
 
     gObjectFindLastObjectListNode = nullptr;
     return nullptr;
+}
+
+unsigned int objectGetWorldRevision()
+{
+    return gObjectWorldRevision;
 }
 
 void objectVisitAll(ObjectVisitorProc* visitor, void* context)
