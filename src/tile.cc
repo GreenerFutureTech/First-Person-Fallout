@@ -222,6 +222,7 @@ static void tileFirstPersonInitializeWallTextures();
 static unsigned int tileFirstPersonTextureNoise(int x, int y, unsigned int seed);
 static void tileFirstPersonTopologyMarkObject(Object* object, void* context);
 static void tileFirstPersonSnapshotTopologyObject(Object* object, void* context);
+static void tileFirstPersonSnapshotActorObject(Object* object, void* context);
 static void tileFirstPersonFindArroyoVillageMonument(Object* object, void* context);
 static void tileFirstPersonFindArroyoVillageCaveExitGrid(Object* object, void* context);
 static void tileFirstPersonFindTempleWallAreaLandmark(Object* object, void* context);
@@ -339,6 +340,7 @@ static std::vector<unsigned char> gFirstPersonPreviewWallOrientations;
 static std::vector<MaterialType> gFirstPersonPreviewWallMaterials;
 static std::vector<Object*> gFirstPersonPreviewClosedDoorObjects;
 static std::vector<Object*> gFirstPersonPreviewDoorObjects;
+static std::vector<Object*> gFirstPersonPreviewActorObjects;
 static int gFirstPersonPreviewCenterRayWallTile = -1;
 static unsigned char gFirstPersonPreviewCenterRayWallType = 0;
 static MaterialType gFirstPersonPreviewCenterRayWallMaterial = MATERIAL_TYPE_INVALID;
@@ -2090,7 +2092,23 @@ static void tileRenderFirstPersonPreview()
     actorContext.arroyoVillageCaveBackdropRendered =
         tileFirstPersonRenderArroyoVillageCaveBackdrop(&actorContext);
     const unsigned int actorStart = profileFrame ? getTicks() : 0;
-    objectVisitAll(tileFirstPersonRenderActor, &actorContext);
+    static int actorCacheMap = -1;
+    static MapElevation actorCacheElevation = ELEVATION_INVALID;
+    static unsigned int actorCacheWorldRevision = 0;
+    const bool actorCacheChanged = actorCacheMap != static_cast<int>(gMapHeader.index)
+        || actorCacheElevation != gElevation
+        || actorCacheWorldRevision != objectGetWorldRevision();
+    if (actorCacheChanged) {
+        gFirstPersonPreviewActorObjects.clear();
+        objectVisitAll(tileFirstPersonSnapshotActorObject,
+            &gFirstPersonPreviewActorObjects);
+        actorCacheMap = static_cast<int>(gMapHeader.index);
+        actorCacheElevation = gElevation;
+        actorCacheWorldRevision = objectGetWorldRevision();
+    }
+    for (Object* actor : gFirstPersonPreviewActorObjects) {
+        tileFirstPersonRenderActor(actor, &actorContext);
+    }
     const unsigned int actorEnd = profileFrame ? getTicks() : 0;
     gameFirstPersonPreviewUpdateHover(false);
     tileFirstPersonDrawMoveMarker(
@@ -3845,6 +3863,24 @@ static double tileFirstPersonGetTempleBackwallY(MapElevation elevation, int entr
         return fallbackY - kFirstPersonTempleBackwallRowsBack;
     }
     return wallAnchor.y - kFirstPersonTempleBackwallRowsBack;
+}
+
+static void tileFirstPersonSnapshotActorObject(Object* object, void* context)
+{
+    std::vector<Object*>* actors =
+        static_cast<std::vector<Object*>*>(context);
+    if (object->elevation != gElevation
+        || (object->flags & OBJECT_HIDDEN) != OBJECT_NONE
+        || !tileIsValid(object->tile)) {
+        return;
+    }
+
+    const ObjectType objectType = FrmId(object).objectType();
+    if (objectType == OBJ_TYPE_CRITTER
+        || objectType == OBJ_TYPE_ITEM
+        || objectType == OBJ_TYPE_SCENERY) {
+        actors->push_back(object);
+    }
 }
 
 static void tileFirstPersonRenderActor(Object* object, void* context)
