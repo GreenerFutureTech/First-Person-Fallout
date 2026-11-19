@@ -1406,12 +1406,19 @@ static void tileRenderFirstPersonPreview()
         1.0 / (cameraPlaneX * directionY - directionX * cameraPlaneY);
     static std::vector<double> rayDirectionXs;
     static std::vector<double> rayDirectionYs;
-    rayDirectionXs.resize(gTileWindowWidth);
-    rayDirectionYs.resize(gTileWindowWidth);
-    for (int x = 0; x < gTileWindowWidth; x++) {
-        const double cameraOffset = 2.0 * x / gTileWindowWidth - 1.0;
-        rayDirectionXs[x] = directionX + cameraPlaneX * cameraOffset;
-        rayDirectionYs[x] = directionY + cameraPlaneY * cameraOffset;
+    static int rayCacheWidth = -1;
+    static double rayCacheYaw = std::numeric_limits<double>::quiet_NaN();
+    if (rayCacheWidth != gTileWindowWidth
+        || rayCacheYaw != yaw) {
+        rayDirectionXs.resize(gTileWindowWidth);
+        rayDirectionYs.resize(gTileWindowWidth);
+        for (int x = 0; x < gTileWindowWidth; x++) {
+            const double cameraOffset = 2.0 * x / gTileWindowWidth - 1.0;
+            rayDirectionXs[x] = directionX + cameraPlaneX * cameraOffset;
+            rayDirectionYs[x] = directionY + cameraPlaneY * cameraOffset;
+        }
+        rayCacheWidth = gTileWindowWidth;
+        rayCacheYaw = yaw;
     }
 
     // Compose the isometric tile overlap once per floor layout. The old
