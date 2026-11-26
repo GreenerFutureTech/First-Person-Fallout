@@ -1425,6 +1425,7 @@ static bool viewerHandleFirstPersonClick(ClientConnection& conn, int screenX, in
             screenX - rect.left, screenY - rect.top);
         if (tileIsValid(tile)) {
             tileFirstPersonPreviewSetMoveMarkerTile(tile);
+            tileFirstPersonPreviewTurnToTile(tile);
             if (settings.system.interrupt_walk) {
                 reg_anim_clear(gDude);
             }
@@ -2675,6 +2676,7 @@ static int mainClientViewer(const char* connectSpec)
                             // In-combat MOVE (AP-limited) → cmove for the barrier. Gated
                             // like the attack: no moves while busy (§3.c).
                             if (!combatBusy) {
+                                tileFirstPersonPreviewTurnToTile(tile);
                                 snprintf(cmd, sizeof(cmd), "cmove %d %d", tile, run ? 1 : 0);
                                 conn.sendLine(cmd);
                                 actionPending = true;
@@ -2701,6 +2703,7 @@ static int mainClientViewer(const char* connectSpec)
                             // Local presentation only — no sim state, and the glide owns the
                             // sprite from here. Honors the vanilla setting, so a player who
                             // turned interrupt_walk off keeps vanilla's (janky) behavior.
+                            tileFirstPersonPreviewTurnToTile(tile);
                             if (settings.system.interrupt_walk) {
                                 reg_anim_clear(gDude);
                             }
