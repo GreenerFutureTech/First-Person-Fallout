@@ -1880,6 +1880,18 @@ static int mainClientViewer(const char* connectSpec)
     bool handSwitchPending = false;
     int handSwitchPreviousHand = HAND_LEFT;
     unsigned int handSwitchSince = 0;
+    int pendingRealTimeMoveDirection = -1;
+    int heldRealTimeMoveDirection = -1;
+    int heldRealTimeMoveScancode = -1;
+    bool realTimeMoveInFlight = false;
+    int realTimeMoveStartTile = -1;
+    unsigned int realTimeMoveSentAt = 0;
+    bool realTimeMoveAttempted = false;
+    unsigned int realTimeMoveLastAttemptAt = 0;
+    static const SDL_Scancode kFirstPersonMovementScancodes[] = {
+        SDL_SCANCODE_W, SDL_SCANCODE_D, SDL_SCANCODE_S, SDL_SCANCODE_A,
+    };
+    const unsigned int kRealTimeMoveRetryMs = 500;
 
     bool previousFirstPersonCursorCaptured = tileFirstPersonPreviewIsCursorCaptured();
     while (viewerKeepRunning()) {
@@ -2207,23 +2219,21 @@ static int mainClientViewer(const char* connectSpec)
             if (movementDirection != -1) {
                 keyCode = -1;
                 const bool inCombat = conn.inCombat();
-                if ((!inCombat && !oocBusy) || (inCombat && conn.myTurn() && !combatBusy)) {
+                if (!inCombat) {
+                    // Out of combat, continue a held direction from each
+                    // authoritative step instead of relying on OS key-repeat timing.
+                    pendingRealTimeMoveDirection = movementDirection;
+                    heldRealTimeMoveDirection = movementDirection;
+                    heldRealTimeMoveScancode = kFirstPersonMovementScancodes[movementDirection];
+                } else if (conn.myTurn() && !combatBusy) {
                     const int destinationTile =
                         tileFirstPersonPreviewGetMoveDestination(movementDirection);
                     if (destinationTile >= 0) {
                         char cmd[32];
-                        if (inCombat) {
-                            snprintf(cmd, sizeof(cmd), "cmove %d 1", destinationTile);
-                            conn.sendLine(cmd);
-                            actionPending = true;
-                            actionPendingSince = getTicks();
-                        } else {
-                            if (settings.system.interrupt_walk) {
-                                reg_anim_clear(gDude);
-                            }
-                            snprintf(cmd, sizeof(cmd), "mv %d 1", destinationTile);
-                            conn.sendLine(cmd);
-                        }
+                        snprintf(cmd, sizeof(cmd), "cmove %d 1", destinationTile);
+                        conn.sendLine(cmd);
+                        actionPending = true;
+                        actionPendingSince = getTicks();
                     }
                 }
             }
@@ -2911,6 +2921,65 @@ static int mainClientViewer(const char* connectSpec)
             }
         }
         oocBusy = !conn.inCombat() && (handSwitchPending || animationIsBusy(gDude));
+
+        if (!tileFirstPersonPreviewIsEnabled() || conn.inCombat()) {
+            pendingRealTimeMoveDirection = -1;
+            heldRealTimeMoveDirection = -1;
+            heldRealTimeMoveScancode = -1;
+            realTimeMoveInFlight = false;
+            realTimeMoveStartTile = -1;
+            realTimeMoveAttempted = false;
+        } else {
+            if (heldRealTimeMoveScancode >= 0
+                && gPressedPhysicalKeys[heldRealTimeMoveScancode] == KEY_STATE_UP) {
+                heldRealTimeMoveDirection = -1;
+                heldRealTimeMoveScancode = -1;
+            }
+
+            unsigned int now = getTicks();
+            if (realTimeMoveInFlight && gDude != nullptr
+                && gDude->tile != realTimeMoveStartTile) {
+                bool adjacentStep = tileDistanceBetween(realTimeMoveStartTile, gDude->tile) == 1;
+                realTimeMoveInFlight = false;
+                realTimeMoveStartTile = -1;
+                realTimeMoveAttempted = false;
+                if (!adjacentStep) {
+                    pendingRealTimeMoveDirection = -1;
+                    heldRealTimeMoveDirection = -1;
+                    heldRealTimeMoveScancode = -1;
+                }
+            } else if (realTimeMoveInFlight
+                && getTicksBetween(now, realTimeMoveSentAt) >= kRealTimeMoveRetryMs) {
+                realTimeMoveInFlight = false;
+                realTimeMoveStartTile = -1;
+            }
+
+            int moveDirection = pendingRealTimeMoveDirection >= 0
+                ? pendingRealTimeMoveDirection
+                : heldRealTimeMoveDirection;
+            bool retryReady = pendingRealTimeMoveDirection >= 0
+                || !realTimeMoveAttempted
+                || getTicksBetween(now, realTimeMoveLastAttemptAt) >= kRealTimeMoveRetryMs;
+            if (moveDirection >= 0 && !realTimeMoveInFlight && !oocBusy && retryReady) {
+                pendingRealTimeMoveDirection = -1;
+                realTimeMoveAttempted = true;
+                realTimeMoveLastAttemptAt = now;
+                const int destinationTile =
+                    tileFirstPersonPreviewGetMoveDestination(moveDirection);
+                if (destinationTile >= 0) {
+                    if (settings.system.interrupt_walk) {
+                        reg_anim_clear(gDude);
+                    }
+                    char cmd[32];
+                    snprintf(cmd, sizeof(cmd), "mv %d 1", destinationTile);
+                    conn.sendLine(cmd);
+                    realTimeMoveInFlight = true;
+                    realTimeMoveStartTile = gDude->tile;
+                    realTimeMoveSentAt = now;
+                }
+            }
+        }
+
         // Softlock diagnostic (F2_TRACE_EVENTS): if the wait cursor holds for a long
         // stretch, name WHICH component keeps combatBusy latched — a stuck myTurn flip,
         // an un-idle replay/door, a queue that won't drain, an unanswered action, or the
