@@ -6211,9 +6211,17 @@ void tileFirstPersonPreviewSetHoverTile(int tile, bool requestRefresh)
 
 int tileFirstPersonPreviewGetMoveDestination(int relativeDirection)
 {
+    if (gDude == nullptr) {
+        return -1;
+    }
+
+    return tileFirstPersonPreviewGetMoveDestinationFromTile(gDude->tile, relativeDirection);
+}
+
+int tileFirstPersonPreviewGetMoveDestinationFromTile(int tile, int relativeDirection)
+{
     if (!gFirstPersonPreviewEnabled
-        || gDude == nullptr
-        || !tileIsValid(gDude->tile)
+        || !tileIsValid(tile)
         || relativeDirection < 0
         || relativeDirection > 3) {
         return -1;
@@ -6227,12 +6235,12 @@ int tileFirstPersonPreviewGetMoveDestination(int relativeDirection)
     double bestDot = -std::numeric_limits<double>::infinity();
     double playerX;
     double playerY;
-    if (!tileFirstPersonGetWorldPosition(gDude->tile, &playerX, &playerY)) {
+    if (!tileFirstPersonGetWorldPosition(tile, &playerX, &playerY)) {
         return -1;
     }
     for (int rotationIndex = ROTATION_FIRST; rotationIndex < ROTATION_COUNT; rotationIndex++) {
         const Rotation candidate = static_cast<Rotation>(rotationIndex);
-        const int adjacentTile = tileGetTileInDirection(gDude->tile, candidate, 1);
+        const int adjacentTile = tileGetTileInDirection(tile, candidate, 1);
         double adjacentX;
         double adjacentY;
         if (!tileFirstPersonGetWorldPosition(adjacentTile, &adjacentX, &adjacentY)) {
@@ -6259,7 +6267,7 @@ int tileFirstPersonPreviewGetMoveDestination(int relativeDirection)
         return -1;
     }
 
-    const int destinationTile = tileGetTileInDirection(gDude->tile, movementRotation, 1);
+    const int destinationTile = tileGetTileInDirection(tile, movementRotation, 1);
     return tileIsValid(destinationTile) ? destinationTile : -1;
 }
 

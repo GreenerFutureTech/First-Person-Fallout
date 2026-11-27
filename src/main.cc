@@ -1888,10 +1888,21 @@ static int mainClientViewer(const char* connectSpec)
     unsigned int realTimeMoveSentAt = 0;
     bool realTimeMoveAttempted = false;
     unsigned int realTimeMoveLastAttemptAt = 0;
+    int pendingCombatMoveDirection = -1;
+    int heldCombatMoveDirection = -1;
+    int heldCombatMoveScancode = -1;
+    bool combatMoveInFlight = false;
+    int combatMoveInFlightTarget = -1;
+    bool combatMoveQueued = false;
+    int combatMoveQueuedTarget = -1;
+    unsigned int combatMoveLastSentAt = 0;
+    unsigned int combatMoveInFlightSentAt = 0;
     static const SDL_Scancode kFirstPersonMovementScancodes[] = {
         SDL_SCANCODE_W, SDL_SCANCODE_D, SDL_SCANCODE_S, SDL_SCANCODE_A,
     };
     const unsigned int kRealTimeMoveRetryMs = 500;
+    const unsigned int kCombatMoveQueueIntervalMs = 100;
+    const unsigned int kCombatMoveTimeoutMs = 1500;
 
     bool previousFirstPersonCursorCaptured = tileFirstPersonPreviewIsCursorCaptured();
     while (viewerKeepRunning()) {
@@ -2219,22 +2230,19 @@ static int mainClientViewer(const char* connectSpec)
             if (movementDirection != -1) {
                 keyCode = -1;
                 const bool inCombat = conn.inCombat();
-                if (!inCombat) {
+                if (inCombat && conn.myTurn()) {
+                    // Queue one movement intent ahead of the current recorded move.
+                    // The server serializes combat animations, so this gives it the
+                    // next step before the current presentation finishes.
+                    pendingCombatMoveDirection = movementDirection;
+                    heldCombatMoveDirection = movementDirection;
+                    heldCombatMoveScancode = kFirstPersonMovementScancodes[movementDirection];
+                } else if (!inCombat) {
                     // Out of combat, continue a held direction from each
                     // authoritative step instead of relying on OS key-repeat timing.
                     pendingRealTimeMoveDirection = movementDirection;
                     heldRealTimeMoveDirection = movementDirection;
                     heldRealTimeMoveScancode = kFirstPersonMovementScancodes[movementDirection];
-                } else if (conn.myTurn() && !combatBusy) {
-                    const int destinationTile =
-                        tileFirstPersonPreviewGetMoveDestination(movementDirection);
-                    if (destinationTile >= 0) {
-                        char cmd[32];
-                        snprintf(cmd, sizeof(cmd), "cmove %d 1", destinationTile);
-                        conn.sendLine(cmd);
-                        actionPending = true;
-                        actionPendingSince = getTicks();
-                    }
                 }
             }
         }
@@ -2921,6 +2929,72 @@ static int mainClientViewer(const char* connectSpec)
             }
         }
         oocBusy = !conn.inCombat() && (handSwitchPending || animationIsBusy(gDude));
+
+        if (!tileFirstPersonPreviewIsEnabled() || !conn.inCombat() || !conn.myTurn()) {
+            pendingCombatMoveDirection = -1;
+            heldCombatMoveDirection = -1;
+            heldCombatMoveScancode = -1;
+            combatMoveInFlight = false;
+            combatMoveInFlightTarget = -1;
+            combatMoveQueued = false;
+            combatMoveQueuedTarget = -1;
+        } else {
+            if (heldCombatMoveScancode >= 0
+                && gPressedPhysicalKeys[heldCombatMoveScancode] == KEY_STATE_UP) {
+                heldCombatMoveDirection = -1;
+                heldCombatMoveScancode = -1;
+            }
+
+            unsigned int now = getTicks();
+            if (combatMoveInFlight && gDude != nullptr
+                && gDude->tile == combatMoveInFlightTarget) {
+                if (combatMoveQueued) {
+                    combatMoveInFlightTarget = combatMoveQueuedTarget;
+                    combatMoveQueued = false;
+                    combatMoveQueuedTarget = -1;
+                    combatMoveInFlightSentAt = now;
+                } else {
+                    combatMoveInFlight = false;
+                    combatMoveInFlightTarget = -1;
+                }
+            } else if (combatMoveInFlight
+                && getTicksBetween(now, combatMoveInFlightSentAt) >= kCombatMoveTimeoutMs) {
+                combatMoveInFlight = false;
+                combatMoveInFlightTarget = -1;
+                combatMoveQueued = false;
+                combatMoveQueuedTarget = -1;
+            }
+
+            int moveDirection = pendingCombatMoveDirection >= 0
+                ? pendingCombatMoveDirection
+                : heldCombatMoveDirection;
+            bool queueReady = pendingCombatMoveDirection >= 0
+                || getTicksBetween(now, combatMoveLastSentAt) >= kCombatMoveQueueIntervalMs;
+            if (moveDirection >= 0 && !combatMoveQueued && queueReady) {
+                int startTile = combatMoveInFlight && combatMoveInFlightTarget >= 0
+                    ? combatMoveInFlightTarget
+                    : gDude->tile;
+                int destinationTile =
+                    tileFirstPersonPreviewGetMoveDestinationFromTile(startTile, moveDirection);
+                pendingCombatMoveDirection = -1;
+                if (destinationTile >= 0) {
+                    char cmd[32];
+                    snprintf(cmd, sizeof(cmd), "cmove %d 1", destinationTile);
+                    conn.sendLine(cmd);
+                    actionPending = true;
+                    actionPendingSince = now;
+                    combatMoveLastSentAt = now;
+                    if (combatMoveInFlight) {
+                        combatMoveQueued = true;
+                        combatMoveQueuedTarget = destinationTile;
+                    } else {
+                        combatMoveInFlight = true;
+                        combatMoveInFlightTarget = destinationTile;
+                        combatMoveInFlightSentAt = now;
+                    }
+                }
+            }
+        }
 
         if (!tileFirstPersonPreviewIsEnabled() || conn.inCombat()) {
             pendingRealTimeMoveDirection = -1;

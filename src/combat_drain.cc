@@ -283,19 +283,23 @@ CombatPumpOutcome combatServerPumpIntents(int actorSlot)
     CombatPumpOutcome outcome { CombatPumpStop::kQueueDrained, 0 };
     CombatIntent intent;
     while (combatIntentPeekForSlot(actorSlot, &intent)) {
-        if (combatPlayerTurnShouldBreak() || combatPlayerTurnOutOfAp()) {
+        bool turnShouldBreak = combatPlayerTurnShouldBreak();
+        bool outOfAp = combatPlayerTurnOutOfAp();
+        if (turnShouldBreak || outOfAp) {
+            combatIntentDropMovesForSlot(actorSlot);
             outcome.stop = CombatPumpStop::kEndTurn;
             break;
         }
         // Feature A (in-combat twin of the out-of-combat verb REJECT, server_control.cc):
-        // while this actor is still animating a prior recorded action, DEFER — leave the
-        // intent queued (do NOT pop) and yield the beat as if the queue were drained; the
-        // busy window is wall-clock self-expiring, so a later beat drains it. END_TURN /
-        // END_COMBAT always bypass so a player can end their turn mid-animation. Gated by
-        // the kill switch, and busy is never marked on the golden probe → byte-identical.
+        // while this actor is animating, defer actions that must not overlap. MOVE is
+        // allowed through: each recorded movement sequence is serialized by the viewer's
+        // presentation queue, so processing the next step early keeps the glide continuous.
+        // END_TURN / END_COMBAT also bypass so a player can end their turn mid-animation.
+        // Gated by the kill switch, and busy is never marked on the headless probe.
         if (serverActionGateEnabled() && serverActorBusyIs(actorSlot)
             && intent.kind != COMBAT_INTENT_END_TURN
-            && intent.kind != COMBAT_INTENT_END_COMBAT) {
+            && intent.kind != COMBAT_INTENT_END_COMBAT
+            && intent.kind != COMBAT_INTENT_MOVE) {
             outcome.stop = CombatPumpStop::kQueueDrained;
             break;
         }

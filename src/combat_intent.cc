@@ -79,6 +79,15 @@ void combatIntentDropForSlot(int slot)
     }
 }
 
+void combatIntentDropMovesForSlot(int slot)
+{
+    for (auto it = gCombatIntents.begin(); it != gCombatIntents.end();) {
+        it = it->actorSlot == slot && it->kind == COMBAT_INTENT_MOVE
+            ? gCombatIntents.erase(it)
+            : it + 1;
+    }
+}
+
 void combatIntentClear()
 {
     gCombatIntents.clear();

@@ -95,6 +95,7 @@ bool combatIntentHasKindForSlot(int slot, int kind);
 // Ch 6.3): a player who drops must not have their stale orders executed when
 // their body's turn comes around.
 void combatIntentDropForSlot(int slot);
+void combatIntentDropMovesForSlot(int slot);
 
 // Drop all queued intents (called at serverRun start so runs are independent).
 void combatIntentClear();
