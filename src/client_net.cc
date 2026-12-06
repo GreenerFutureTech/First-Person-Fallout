@@ -3543,6 +3543,14 @@ private:
                 if (execute) {
                     Object* o = resolveSeqRef(ref, handles);
                     if (o != nullptr) {
+                        Proto* proto = nullptr;
+                        if (FrmId(o).objectType() == OBJ_TYPE_SCENERY
+                            && protoGetProto(o, &proto) == 0
+                            && proto->scenery.type == SCENERY_TYPE_DOOR) {
+                            // Resolve held door state when its slide finishes, without
+                            // blocking unrelated events in the presentation pump.
+                            clientCombatAnimMarkActive(o, 0, false, false);
+                        }
                         if (op == PRES_OP_ANIMATE) animationRegisterAnimate(o, static_cast<AnimationType>(anim), delay);
                         else if (op == PRES_OP_ANIMATE_REV) animationRegisterAnimateReversed(o, static_cast<AnimationType>(anim), delay);
                         else if (op == PRES_OP_ANIMATE_FOREVER) animationRegisterAnimateForever(o, static_cast<AnimationType>(anim), delay);
@@ -3765,19 +3773,13 @@ private:
             return;
         }
 
-        if (opening) {
-            door->data.scenery.door.openFlags |= DOOR_FLAG_OPEN;
-            door->flags |= OBJECT_OPEN_DOOR;
-        } else {
-            door->data.scenery.door.openFlags &= ~DOOR_FLAG_OPEN;
-            door->flags &= ~OBJECT_OPEN_DOOR;
-        }
-
         if (getenv("F2_TRACE_EVENTS") != nullptr) {
             fprintf(stderr, "[door] RECV net=%d opening=%d targetFrame=%d\n",
                 netId, opening ? 1 : 0, targetFrame);
         }
-        tileFirstPersonPreviewRequestRefresh();
+        // This cue precedes PRES_SEQ. Applying its state here would make F11
+        // remove/restore the doorway before the recorded slide; the following
+        // OBJECT_DELTA carries the state and is held for this door's animation.
     }
 
     // Decode EVENT_PRES_SEQ: buffer the ops, reserve live participants NOW (decode

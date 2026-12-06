@@ -176,6 +176,7 @@ struct PresEntry {
     // ---- REPLAY (was Deferred); live iff replay != None ----
     Replay replay = Replay::None;
     unsigned int replaySince = 0; // getTicks() when reserved / entered active replay
+    bool blocksPresentationPump = true;
     bool dHasFid = false;
     int dFid = 0;
     bool dHasFlags = false;
@@ -535,6 +536,7 @@ void enterReplay(Object* obj, unsigned int now)
     // the cap is only a backstop, so this changes behaviour solely in the stuck/flood case.
     if (e.replay != Replay::Active) {
         e.replaySince = now;
+        e.blocksPresentationPump = true;
         // A fresh activation owns no move frame until a MOVE op claims one (below). A
         // wield/throw seq never claims, so its completion reaps no frame (FrameReap::None).
         e.activeIsMove = false;
@@ -1313,12 +1315,12 @@ bool clientCombatAnimActive()
     if (!gEnabled) {
         return false;
     }
-    // Only ACTIVE replays count — a reserved-but-not-yet-played entry must NOT block the
-    // presentation pump (the pump has to reach and start that attack). Active entries
-    // include weapon-draw replays (kTakeOut routes through the same machinery), so the
+    // Only ACTIVE replays that own the presentation pump count — a reserved-but-not-yet-
+    // played entry must not block the pump, and independently animated scenery must not
+    // stall unrelated events. Blocking active entries include weapon-draw replays, so the
     // pump blocks a following shot until the draw finishes.
     for (const auto& kv : gEntries) {
-        if (kv.second.replay == Replay::Active) {
+        if (kv.second.replay == Replay::Active && kv.second.blocksPresentationPump) {
             return true;
         }
     }
@@ -1344,23 +1346,23 @@ void clientCombatAnimReserve(Object* obj)
     }
 }
 
-void clientCombatAnimMarkActive(Object* obj, unsigned int capMs, bool ownsMoveFrame)
+void clientCombatAnimMarkActive(Object* obj, unsigned int capMs, bool ownsMoveFrame,
+    bool blocksPresentationPump)
 {
     // Promote a recorded-seq participant to Active at PLAY time (the generic recorded-seq
-    // interpreter does not, unlike clientCombatAnimPlay/TakeOut/ActionAnim). Used by the
-    // in-combat MOVE ops so the walk (1) holds the pump via clientCombatAnimActive() — the
-    // next turn event waits out the walk — and (2) resolves the mover's held deltas
-    // (position, AP, face-target rotation) on completion via advanceReplays, instead of only
-    // on the reserve stall backstop. capMs raises the per-entry force-resolve cap above the
-    // generic kReplayCapMs so a multi-tile walk isn't killed mid-stride (0 = keep generic).
-    // ownsMoveFrame=true (the MOVE ops) claims the front FIFO frame for this activation, so
-    // this seq's completion reaps its own endpoint and not a later queued seq's.
+    // interpreter does not, unlike clientCombatAnimPlay/TakeOut/ActionAnim). In-combat MOVE
+    // ops use this to hold the pump and resolve held deltas on completion instead of only on
+    // the reserve stall backstop; scenery doors resolve their state on completion without
+    // holding unrelated events. capMs raises the force-resolve cap above kReplayCapMs.
+    // ownsMoveFrame=true claims the front FIFO frame for this activation, so this seq reaps
+    // its own endpoint and not a later queued seq's.
     if (!gEnabled || obj == nullptr) {
         return;
     }
     enterReplay(obj, getTicks());
     PresEntry* e = entryFind(obj);
     if (e != nullptr) {
+        e->blocksPresentationPump = blocksPresentationPump;
         if (capMs != 0) {
             e->replayCapMs = capMs;
         }

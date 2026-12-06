@@ -148,8 +148,11 @@ constexpr unsigned int kMoveReplayCapMs = 8000;
 // advanceReplays. The in-combat MOVE ops use this so a recorded walk serializes against the
 // rest of the turn. capMs (0 = generic) raises the per-entry force-resolve cap. ownsMoveFrame
 // (the MOVE ops) claims the front per-seq hold frame for this activation so the seq reaps its
-// OWN endpoint on completion, not a later queued seq's. VIEWER-only.
-void clientCombatAnimMarkActive(Object* obj, unsigned int capMs, bool ownsMoveFrame = false);
+// OWN endpoint on completion, not a later queued seq's. blocksPresentationPump=false keeps
+// an independently animated participant (such as a scenery door) from stalling unrelated
+// presentation. VIEWER-only.
+void clientCombatAnimMarkActive(Object* obj, unsigned int capMs, bool ownsMoveFrame = false,
+    bool blocksPresentationPump = true);
 
 // In-combat MOVE held-delta hooks (COMBAT_MOVE_RECORD_DESIGN.md). ArmMoveHold: at the
 // recorded walk's decode, reserve + flag the mover so its authoritative position/AP deltas
