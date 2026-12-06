@@ -2473,16 +2473,28 @@ static void tileFirstPersonRenderTextObject(
     TileFirstPersonTextRenderContext* renderContext =
         static_cast<TileFirstPersonTextRenderContext*>(context);
     const TileFirstPersonActorRenderContext* actorContext = renderContext->actorContext;
-    const int firstX = std::max(0, left);
-    const int lastX = std::min(gTileWindowWidth, left + width);
-    const int firstY = std::max(0, top);
-    const int lastY = std::min(gTileWindowHeight, top + height);
-    if (pixels == nullptr || firstX >= lastX || firstY >= lastY) {
+    if (pixels == nullptr || width <= 0 || height <= 0) {
         return;
     }
 
     const double depth = std::max(0.1, renderContext->depth - 0.0001);
-    const SDL_Rect destination = { left, top, width, height };
+    constexpr double kTextScaleStartDistance = 2.0;
+    constexpr double kMaximumTextScale = 3.0;
+    const double scale = std::clamp(
+        kTextScaleStartDistance / depth, 1.0, kMaximumTextScale);
+    const int scaledWidth = std::max(1, static_cast<int>(width * scale));
+    const int scaledHeight = std::max(1, static_cast<int>(height * scale));
+    const int scaledLeft = left + width / 2 - scaledWidth / 2;
+    const int scaledTop = top + height - scaledHeight;
+    const int firstX = std::max(0, scaledLeft);
+    const int lastX = std::min(gTileWindowWidth, scaledLeft + scaledWidth);
+    const int firstY = std::max(0, scaledTop);
+    const int lastY = std::min(gTileWindowHeight, scaledTop + scaledHeight);
+    if (firstX >= lastX || firstY >= lastY) {
+        return;
+    }
+
+    const SDL_Rect destination = { scaledLeft, scaledTop, scaledWidth, scaledHeight };
     if (screenIsHardwareAccelerated()) {
         static BillboardClipBands bands;
         bands.reset(firstY, lastY);
@@ -2523,7 +2535,9 @@ static void tileFirstPersonRenderTextObject(
 
     for (int y = firstY; y < lastY; y++) {
         for (int x = firstX; x < lastX; x++) {
-            const unsigned char color = pixels[(y - top) * width + x - left];
+            const int sourceX = (x - scaledLeft) * width / scaledWidth;
+            const int sourceY = (y - scaledTop) * height / scaledHeight;
+            const unsigned char color = pixels[sourceY * width + sourceX];
             if (color == 0
                 || depth >= tileFirstPersonGetWallDepthAt(x, y, actorContext->horizonY,
                     actorContext->wallDepths, actorContext->wallSillDepths,
