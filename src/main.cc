@@ -1883,6 +1883,7 @@ static int mainClientViewer(const char* connectSpec)
     int pendingRealTimeMoveDirection = -1;
     int heldRealTimeMoveDirection = -1;
     int heldRealTimeMoveScancode = -1;
+    unsigned int heldRealTimeMoveSince = 0;
     bool realTimeMoveInFlight = false;
     int realTimeMoveStartTile = -1;
     int realTimeMoveTargetTile = -1;
@@ -1907,6 +1908,7 @@ static int mainClientViewer(const char* connectSpec)
     };
     const unsigned int kRealTimeMoveRetryMs = 500;
     const unsigned int kRealTimeMoveQueueIntervalMs = 100;
+    const unsigned int kRealTimeMoveRepeatDelayMs = 250;
     const unsigned int kCombatMoveQueueIntervalMs = 100;
     const unsigned int kCombatMoveTimeoutMs = 1500;
 
@@ -2249,7 +2251,10 @@ static int mainClientViewer(const char* connectSpec)
                 } else if (!inCombat) {
                     // Out of combat, continue a held direction from each
                     // authoritative step instead of relying on OS key-repeat timing.
-                    pendingRealTimeMoveDirection = movementDirection;
+                    if (heldRealTimeMoveDirection != movementDirection) {
+                        heldRealTimeMoveSince = getTicks();
+                        pendingRealTimeMoveDirection = movementDirection;
+                    }
                     heldRealTimeMoveDirection = movementDirection;
                     heldRealTimeMoveScancode = kFirstPersonMovementScancodes[movementDirection];
                 }
@@ -3012,6 +3017,7 @@ static int mainClientViewer(const char* connectSpec)
             pendingRealTimeMoveDirection = -1;
             heldRealTimeMoveDirection = -1;
             heldRealTimeMoveScancode = -1;
+            heldRealTimeMoveSince = 0;
             realTimeMoveInFlight = false;
             realTimeMoveStartTile = -1;
             realTimeMoveTargetTile = -1;
@@ -3023,6 +3029,7 @@ static int mainClientViewer(const char* connectSpec)
                 && gPressedPhysicalKeys[heldRealTimeMoveScancode] == KEY_STATE_UP) {
                 heldRealTimeMoveDirection = -1;
                 heldRealTimeMoveScancode = -1;
+                heldRealTimeMoveSince = 0;
             }
 
             unsigned int now = getTicks();
@@ -3061,6 +3068,7 @@ static int mainClientViewer(const char* connectSpec)
                     pendingRealTimeMoveDirection = -1;
                     heldRealTimeMoveDirection = -1;
                     heldRealTimeMoveScancode = -1;
+                    heldRealTimeMoveSince = 0;
                 }
             } else if (realTimeMoveInFlight
                 && getTicksBetween(now, realTimeMoveSentAt) >= kRealTimeMoveRetryMs) {
@@ -3075,10 +3083,15 @@ static int mainClientViewer(const char* connectSpec)
             int moveDirection = pendingRealTimeMoveDirection >= 0
                 ? pendingRealTimeMoveDirection
                 : heldRealTimeMoveDirection;
+            const bool repeatDelayElapsed = heldRealTimeMoveDirection >= 0
+                && getTicksBetween(now, heldRealTimeMoveSince) >= kRealTimeMoveRepeatDelayMs;
             bool queueReady = pendingRealTimeMoveDirection >= 0
-                || !realTimeMoveAttempted
-                || getTicksBetween(now, realTimeMoveLastAttemptAt)
-                    >= (realTimeMoveInFlight ? kRealTimeMoveQueueIntervalMs : kRealTimeMoveRetryMs);
+                || (repeatDelayElapsed
+                    && (!realTimeMoveAttempted
+                        || getTicksBetween(now, realTimeMoveLastAttemptAt)
+                            >= (realTimeMoveInFlight
+                                    ? kRealTimeMoveQueueIntervalMs
+                                    : kRealTimeMoveRetryMs)));
             if (moveDirection >= 0 && !realTimeMoveQueued && !oocBusy && queueReady) {
                 const int startTile = realTimeMoveInFlight
                     ? realTimeMoveTargetTile
