@@ -1886,7 +1886,10 @@ static int mainClientViewer(const char* connectSpec)
     bool realTimeMoveInFlight = false;
     int realTimeMoveStartTile = -1;
     int realTimeMoveTargetTile = -1;
+    bool realTimeMoveQueued = false;
+    int realTimeMoveQueuedTargetTile = -1;
     unsigned int realTimeMoveSentAt = 0;
+    unsigned int realTimeMoveQueuedSentAt = 0;
     bool realTimeMoveAttempted = false;
     unsigned int realTimeMoveLastAttemptAt = 0;
     int pendingCombatMoveDirection = -1;
@@ -1903,6 +1906,7 @@ static int mainClientViewer(const char* connectSpec)
         SDL_SCANCODE_W, SDL_SCANCODE_D, SDL_SCANCODE_S, SDL_SCANCODE_A,
     };
     const unsigned int kRealTimeMoveRetryMs = 500;
+    const unsigned int kRealTimeMoveQueueIntervalMs = 100;
     const unsigned int kCombatMoveQueueIntervalMs = 100;
     const unsigned int kCombatMoveTimeoutMs = 1500;
 
@@ -3011,6 +3015,8 @@ static int mainClientViewer(const char* connectSpec)
             realTimeMoveInFlight = false;
             realTimeMoveStartTile = -1;
             realTimeMoveTargetTile = -1;
+            realTimeMoveQueued = false;
+            realTimeMoveQueuedTargetTile = -1;
             realTimeMoveAttempted = false;
         } else {
             if (heldRealTimeMoveScancode >= 0
@@ -3022,9 +3028,25 @@ static int mainClientViewer(const char* connectSpec)
             unsigned int now = getTicks();
             if (realTimeMoveInFlight && gDude != nullptr
                 && gDude->tile == realTimeMoveTargetTile) {
+                if (realTimeMoveQueued) {
+                    realTimeMoveStartTile = realTimeMoveTargetTile;
+                    realTimeMoveTargetTile = realTimeMoveQueuedTargetTile;
+                    realTimeMoveSentAt = realTimeMoveQueuedSentAt;
+                    realTimeMoveQueued = false;
+                    realTimeMoveQueuedTargetTile = -1;
+                } else {
+                    realTimeMoveInFlight = false;
+                    realTimeMoveStartTile = -1;
+                    realTimeMoveTargetTile = -1;
+                    realTimeMoveAttempted = false;
+                }
+            } else if (realTimeMoveInFlight && realTimeMoveQueued && gDude != nullptr
+                && gDude->tile == realTimeMoveQueuedTargetTile) {
                 realTimeMoveInFlight = false;
                 realTimeMoveStartTile = -1;
                 realTimeMoveTargetTile = -1;
+                realTimeMoveQueued = false;
+                realTimeMoveQueuedTargetTile = -1;
                 realTimeMoveAttempted = false;
             } else if (realTimeMoveInFlight && gDude != nullptr
                 && gDude->tile != realTimeMoveStartTile) {
@@ -3032,6 +3054,8 @@ static int mainClientViewer(const char* connectSpec)
                 realTimeMoveInFlight = false;
                 realTimeMoveStartTile = -1;
                 realTimeMoveTargetTile = -1;
+                realTimeMoveQueued = false;
+                realTimeMoveQueuedTargetTile = -1;
                 realTimeMoveAttempted = false;
                 if (pendingRealTimeMoveDirection < 0) {
                     pendingRealTimeMoveDirection = -1;
@@ -3043,6 +3067,8 @@ static int mainClientViewer(const char* connectSpec)
                 realTimeMoveInFlight = false;
                 realTimeMoveStartTile = -1;
                 realTimeMoveTargetTile = -1;
+                realTimeMoveQueued = false;
+                realTimeMoveQueuedTargetTile = -1;
                 realTimeMoveAttempted = false;
             }
 
@@ -3051,11 +3077,17 @@ static int mainClientViewer(const char* connectSpec)
                 : heldRealTimeMoveDirection;
             bool queueReady = pendingRealTimeMoveDirection >= 0
                 || !realTimeMoveAttempted
-                || getTicksBetween(now, realTimeMoveLastAttemptAt) >= kRealTimeMoveRetryMs;
-            if (moveDirection >= 0 && !realTimeMoveInFlight && !oocBusy && queueReady) {
+                || getTicksBetween(now, realTimeMoveLastAttemptAt)
+                    >= (realTimeMoveInFlight ? kRealTimeMoveQueueIntervalMs : kRealTimeMoveRetryMs);
+            if (moveDirection >= 0 && !realTimeMoveQueued && !oocBusy && queueReady) {
+                const int startTile = realTimeMoveInFlight
+                    ? realTimeMoveTargetTile
+                    : gDude->tile;
                 const int destinationTile =
-                    tileFirstPersonPreviewGetMoveDestinationFromTile(gDude->tile, moveDirection);
+                    tileFirstPersonPreviewGetMoveDestinationFromTile(startTile, moveDirection);
                 const bool canQueueStep = destinationTile >= 0
+                    && (!realTimeMoveInFlight
+                        || _obj_blocking_at(gDude, realTimeMoveTargetTile, gDude->elevation) == nullptr)
                     && _obj_blocking_at(gDude, destinationTile, gDude->elevation) == nullptr;
                 if (destinationTile >= 0 && canQueueStep) {
                     pendingRealTimeMoveDirection = -1;
@@ -3065,12 +3097,19 @@ static int mainClientViewer(const char* connectSpec)
                         reg_anim_clear(gDude);
                     }
                     char cmd[32];
-                    snprintf(cmd, sizeof(cmd), "mv %d 1", destinationTile);
+                    snprintf(cmd, sizeof(cmd), "%s %d 1",
+                        realTimeMoveInFlight ? "mvq" : "mv", destinationTile);
                     conn.sendLine(cmd);
-                    realTimeMoveInFlight = true;
-                    realTimeMoveStartTile = gDude->tile;
-                    realTimeMoveTargetTile = destinationTile;
-                    realTimeMoveSentAt = now;
+                    if (realTimeMoveInFlight) {
+                        realTimeMoveQueued = true;
+                        realTimeMoveQueuedTargetTile = destinationTile;
+                        realTimeMoveQueuedSentAt = now;
+                    } else {
+                        realTimeMoveInFlight = true;
+                        realTimeMoveStartTile = gDude->tile;
+                        realTimeMoveTargetTile = destinationTile;
+                        realTimeMoveSentAt = now;
+                    }
                 }
             }
         }

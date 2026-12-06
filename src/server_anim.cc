@@ -326,6 +326,61 @@ static bool serverWalkOwnerAlive(Object* owner)
     return false;
 }
 
+bool serverAnimQueueWalkStep(Object* owner, int tile, bool run)
+{
+    constexpr size_t kMaxQueuedWalkSteps = 8;
+    if (owner == nullptr || !tileIsValid(tile) || isInCombat()
+        || !serverWalkOwnerAlive(owner)) {
+        return false;
+    }
+
+    for (ServerWalk& walk : gServerWalks) {
+        if (walk.owner != owner) {
+            continue;
+        }
+
+        if (walk.ownerId != owner->id || walk.ownerPid != owner->pid
+            || walk.generation != mapGetLoadGeneration()
+            || owner->tile != walk.lastTile || owner->elevation != walk.lastElevation
+            || walk.pos < 0 || walk.pos > static_cast<int>(walk.rotations.size())
+            || walk.rotations.size() - walk.pos >= kMaxQueuedWalkSteps) {
+            return false;
+        }
+
+        int endpoint = owner->tile;
+        for (size_t index = static_cast<size_t>(walk.pos);
+             index < walk.rotations.size();
+             index++) {
+            endpoint = tileGetTileInDirection(
+                endpoint, static_cast<Rotation>(walk.rotations[index]), 1);
+        }
+
+        Rotation queuedRotation = ROTATION_NE;
+        bool adjacent = false;
+        for (int rotationIndex = ROTATION_FIRST; rotationIndex < ROTATION_COUNT; rotationIndex++) {
+            const Rotation candidate = static_cast<Rotation>(rotationIndex);
+            if (tileGetTileInDirection(endpoint, candidate, 1) == tile) {
+                queuedRotation = candidate;
+                adjacent = true;
+                break;
+            }
+        }
+
+        if (!adjacent || _obj_blocking_at(owner, tile, owner->elevation) != nullptr) {
+            return false;
+        }
+
+        walk.rotations.push_back(static_cast<unsigned char>(queuedRotation));
+        walk.destTile = tile;
+        walk.faceTile = -1;
+        walk.run = run;
+        gServerWalksEpoch++;
+        return true;
+    }
+
+    return false;
+}
+
 static void serverWalkEnqueue(Object* owner, const unsigned char* rotations, int steps,
     int destTile, int faceTile, bool run)
 {

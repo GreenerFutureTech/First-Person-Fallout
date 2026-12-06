@@ -17,6 +17,9 @@ void serverAnimAdvanceWalks();
 // stays dependency-light.
 struct Object;
 bool serverAnimWalkInFlightFor(Object* owner);
+// Append one validated adjacent tile to an out-of-combat stepped walk without
+// pathfinding from the owner's current position.
+bool serverAnimQueueWalkStep(Object* owner, int tile, bool run);
 
 } // namespace fallout
 

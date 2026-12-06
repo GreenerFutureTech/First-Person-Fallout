@@ -49,7 +49,7 @@
 #include "proto_instance.h" // objectUseDoor / objectExamine (INTERACTION verbs)
 #include "scripts.h" // scriptsRequestDialog
 #include "server_accounts.h" // the account name -> slot table (login verb)
-#include "server_anim.h" // serverAnimWalkInFlightFor
+#include "server_anim.h" // serverAnimQueueWalkStep / serverAnimWalkInFlightFor
 #include "player_create.h" // PlayerCreateSpec / playerCreateApply — stage-2 creation
 #include "server_boot.h" // serverSpawnPlayerActor / playerActorSeedSheetFromHost
 #include "server_loop.h" // serverEmitPlayerRoster / serverSetSlotSessionQuery
@@ -2450,6 +2450,23 @@ void serverControlLine(int sessionId, const char* line, ServerControlInputContex
         // walk in the registry by destTile.
         serverControlSupersedePending(sessionId, "a move order");
         serverControlMove(actor, arg, arg2 != 0);
+        return;
+    }
+    if (strcmp(verb, "mvq") == 0) {
+        if (n < 2 || !tileIsValid(arg)) {
+            serverControlRefuse(sessionId, "You can't go there.");
+            return;
+        }
+        serverControlSupersedePending(sessionId, "a queued move step");
+        if (serverAnimWalkInFlightFor(actor)) {
+            if (!serverAnimQueueWalkStep(actor, arg, arg2 != 0)) {
+                serverControlRefuse(sessionId, "You can't go there.");
+            }
+        } else {
+            // The first step may finish before this lookahead reaches the server.
+            // In that case the adjacent destination is safe to start as a fresh move.
+            serverControlMove(actor, arg, arg2 != 0);
+        }
         return;
     }
 
