@@ -1885,12 +1885,14 @@ static int mainClientViewer(const char* connectSpec)
     int heldRealTimeMoveScancode = -1;
     bool realTimeMoveInFlight = false;
     int realTimeMoveStartTile = -1;
+    int realTimeMoveTargetTile = -1;
     unsigned int realTimeMoveSentAt = 0;
     bool realTimeMoveAttempted = false;
     unsigned int realTimeMoveLastAttemptAt = 0;
     int pendingCombatMoveDirection = -1;
     int heldCombatMoveDirection = -1;
     int heldCombatMoveScancode = -1;
+    int combatMoveOriginTile = -1;
     bool combatMoveInFlight = false;
     int combatMoveInFlightTarget = -1;
     bool combatMoveQueued = false;
@@ -2235,6 +2237,9 @@ static int mainClientViewer(const char* connectSpec)
                     // The server serializes combat animations, so this gives it the
                     // next step before the current presentation finishes.
                     pendingCombatMoveDirection = movementDirection;
+                    if (heldCombatMoveDirection != movementDirection) {
+                        combatMoveOriginTile = gDude->tile;
+                    }
                     heldCombatMoveDirection = movementDirection;
                     heldCombatMoveScancode = kFirstPersonMovementScancodes[movementDirection];
                 } else if (!inCombat) {
@@ -2934,6 +2939,7 @@ static int mainClientViewer(const char* connectSpec)
             pendingCombatMoveDirection = -1;
             heldCombatMoveDirection = -1;
             heldCombatMoveScancode = -1;
+            combatMoveOriginTile = -1;
             combatMoveInFlight = false;
             combatMoveInFlightTarget = -1;
             combatMoveQueued = false;
@@ -2943,6 +2949,7 @@ static int mainClientViewer(const char* connectSpec)
                 && gPressedPhysicalKeys[heldCombatMoveScancode] == KEY_STATE_UP) {
                 heldCombatMoveDirection = -1;
                 heldCombatMoveScancode = -1;
+                combatMoveOriginTile = -1;
             }
 
             unsigned int now = getTicks();
@@ -2975,7 +2982,8 @@ static int mainClientViewer(const char* connectSpec)
                     ? combatMoveInFlightTarget
                     : gDude->tile;
                 int destinationTile =
-                    tileFirstPersonPreviewGetMoveDestinationFromTile(startTile, moveDirection);
+                    tileFirstPersonPreviewGetMoveDestinationFromTile(
+                        startTile, moveDirection, combatMoveOriginTile);
                 pendingCombatMoveDirection = -1;
                 if (destinationTile >= 0) {
                     char cmd[32];
@@ -3002,6 +3010,7 @@ static int mainClientViewer(const char* connectSpec)
             heldRealTimeMoveScancode = -1;
             realTimeMoveInFlight = false;
             realTimeMoveStartTile = -1;
+            realTimeMoveTargetTile = -1;
             realTimeMoveAttempted = false;
         } else {
             if (heldRealTimeMoveScancode >= 0
@@ -3012,12 +3021,19 @@ static int mainClientViewer(const char* connectSpec)
 
             unsigned int now = getTicks();
             if (realTimeMoveInFlight && gDude != nullptr
-                && gDude->tile != realTimeMoveStartTile) {
-                bool adjacentStep = tileDistanceBetween(realTimeMoveStartTile, gDude->tile) == 1;
+                && gDude->tile == realTimeMoveTargetTile) {
                 realTimeMoveInFlight = false;
                 realTimeMoveStartTile = -1;
+                realTimeMoveTargetTile = -1;
                 realTimeMoveAttempted = false;
-                if (!adjacentStep) {
+            } else if (realTimeMoveInFlight && gDude != nullptr
+                && gDude->tile != realTimeMoveStartTile) {
+                // A blocked or externally redirected step invalidates the prediction.
+                realTimeMoveInFlight = false;
+                realTimeMoveStartTile = -1;
+                realTimeMoveTargetTile = -1;
+                realTimeMoveAttempted = false;
+                if (pendingRealTimeMoveDirection < 0) {
                     pendingRealTimeMoveDirection = -1;
                     heldRealTimeMoveDirection = -1;
                     heldRealTimeMoveScancode = -1;
@@ -3026,22 +3042,26 @@ static int mainClientViewer(const char* connectSpec)
                 && getTicksBetween(now, realTimeMoveSentAt) >= kRealTimeMoveRetryMs) {
                 realTimeMoveInFlight = false;
                 realTimeMoveStartTile = -1;
+                realTimeMoveTargetTile = -1;
+                realTimeMoveAttempted = false;
             }
 
             int moveDirection = pendingRealTimeMoveDirection >= 0
                 ? pendingRealTimeMoveDirection
                 : heldRealTimeMoveDirection;
-            bool retryReady = pendingRealTimeMoveDirection >= 0
+            bool queueReady = pendingRealTimeMoveDirection >= 0
                 || !realTimeMoveAttempted
                 || getTicksBetween(now, realTimeMoveLastAttemptAt) >= kRealTimeMoveRetryMs;
-            if (moveDirection >= 0 && !realTimeMoveInFlight && !oocBusy && retryReady) {
-                pendingRealTimeMoveDirection = -1;
-                realTimeMoveAttempted = true;
-                realTimeMoveLastAttemptAt = now;
+            if (moveDirection >= 0 && !realTimeMoveInFlight && !oocBusy && queueReady) {
                 const int destinationTile =
-                    tileFirstPersonPreviewGetMoveDestination(moveDirection);
-                if (destinationTile >= 0) {
-                    if (settings.system.interrupt_walk) {
+                    tileFirstPersonPreviewGetMoveDestinationFromTile(gDude->tile, moveDirection);
+                const bool canQueueStep = destinationTile >= 0
+                    && _obj_blocking_at(gDude, destinationTile, gDude->elevation) == nullptr;
+                if (destinationTile >= 0 && canQueueStep) {
+                    pendingRealTimeMoveDirection = -1;
+                    realTimeMoveAttempted = true;
+                    realTimeMoveLastAttemptAt = now;
+                    if (!realTimeMoveInFlight && settings.system.interrupt_walk) {
                         reg_anim_clear(gDude);
                     }
                     char cmd[32];
@@ -3049,6 +3069,7 @@ static int mainClientViewer(const char* connectSpec)
                     conn.sendLine(cmd);
                     realTimeMoveInFlight = true;
                     realTimeMoveStartTile = gDude->tile;
+                    realTimeMoveTargetTile = destinationTile;
                     realTimeMoveSentAt = now;
                 }
             }

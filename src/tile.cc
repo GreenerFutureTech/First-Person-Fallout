@@ -5084,22 +5084,27 @@ static void tileFirstPersonPreviewResetForModeRefresh()
         return;
     }
 
-    const int playerSquareTile = squareTileFromTile(gDude->tile);
+    double playerX;
+    double playerY;
+    if (!tileFirstPersonGetWorldPosition(gDude->tile, &playerX, &playerY)) {
+        return;
+    }
+
     for (int distance = 1; distance <= 4; distance++) {
         const int facingTile = tileGetTileInDirection(gDude->tile, gDude->rotation, distance);
-        const int facingSquareTile = squareTileFromTile(facingTile);
-        if (!squareGridTileIsValid(playerSquareTile)
-            || !squareGridTileIsValid(facingSquareTile)) {
+        double facingX;
+        double facingY;
+        if (!tileFirstPersonGetWorldPosition(facingTile, &facingX, &facingY)) {
             continue;
         }
 
-        const int deltaX = facingSquareTile % SQUARE_GRID_WIDTH - playerSquareTile % SQUARE_GRID_WIDTH;
-        const int deltaY = facingSquareTile / SQUARE_GRID_WIDTH - playerSquareTile / SQUARE_GRID_WIDTH;
-        if (deltaX != 0 || deltaY != 0) {
+        const double deltaX = facingX - playerX;
+        const double deltaY = facingY - playerY;
+        if (deltaX != 0.0 || deltaY != 0.0) {
             constexpr double kPi = 3.14159265358979323846;
-            gFirstPersonPreviewYaw = static_cast<int>(atan2(deltaX, -deltaY) * 180.0 / kPi);
+            gFirstPersonPreviewYaw = atan2(deltaX, -deltaY) * 180.0 / kPi;
             if (gFirstPersonPreviewYaw < 0) {
-                gFirstPersonPreviewYaw += 360;
+                gFirstPersonPreviewYaw += 360.0;
             }
             break;
         }
@@ -6218,7 +6223,10 @@ int tileFirstPersonPreviewGetMoveDestination(int relativeDirection)
     return tileFirstPersonPreviewGetMoveDestinationFromTile(gDude->tile, relativeDirection);
 }
 
-int tileFirstPersonPreviewGetMoveDestinationFromTile(int tile, int relativeDirection)
+int tileFirstPersonPreviewGetMoveDestinationFromTile(
+    int tile,
+    int relativeDirection,
+    int movementOriginTile)
 {
     if (!gFirstPersonPreviewEnabled
         || !tileIsValid(tile)
@@ -6228,16 +6236,28 @@ int tileFirstPersonPreviewGetMoveDestinationFromTile(int tile, int relativeDirec
     }
 
     constexpr double kPi = 3.14159265358979323846;
-    const double targetYaw = (gFirstPersonPreviewYaw + relativeDirection * 90) * kPi / 180.0;
+    const double targetYaw =
+        (tileFirstPersonPreviewGetYaw() + relativeDirection * 90) * kPi / 180.0;
     const double targetX = sin(targetYaw);
     const double targetY = -cos(targetYaw);
+    const bool followMovementLine = tileIsValid(movementOriginTile);
+    if (!followMovementLine) {
+        movementOriginTile = tile;
+    }
+
+    double originX;
+    double originY;
     Rotation movementRotation = ROTATION_NE;
     double bestDot = -std::numeric_limits<double>::infinity();
+    double bestCrossTrack = std::numeric_limits<double>::infinity();
+    double currentProgress = 0.0;
     double playerX;
     double playerY;
-    if (!tileFirstPersonGetWorldPosition(tile, &playerX, &playerY)) {
+    if (!tileFirstPersonGetWorldPosition(tile, &playerX, &playerY)
+        || !tileFirstPersonGetWorldPosition(movementOriginTile, &originX, &originY)) {
         return -1;
     }
+    currentProgress = (playerX - originX) * targetX + (playerY - originY) * targetY;
     for (int rotationIndex = ROTATION_FIRST; rotationIndex < ROTATION_COUNT; rotationIndex++) {
         const Rotation candidate = static_cast<Rotation>(rotationIndex);
         const int adjacentTile = tileGetTileInDirection(tile, candidate, 1);
@@ -6257,13 +6277,58 @@ int tileFirstPersonPreviewGetMoveDestinationFromTile(int tile, int relativeDirec
         directionX /= directionLength;
         directionY /= directionLength;
         const double dot = directionX * targetX + directionY * targetY;
-        if (dot > bestDot) {
+        if (!followMovementLine) {
+            if (dot > bestDot) {
+                bestDot = dot;
+                movementRotation = candidate;
+            }
+            continue;
+        }
+
+        const double offsetX = adjacentX - originX;
+        const double offsetY = adjacentY - originY;
+        const double progress = offsetX * targetX + offsetY * targetY;
+        const double crossTrack = fabs(offsetX * targetY - offsetY * targetX);
+        if (progress > currentProgress + 1e-6
+            && (crossTrack < bestCrossTrack - 1e-9
+                || (fabs(crossTrack - bestCrossTrack) <= 1e-9 && dot > bestDot))) {
+            bestCrossTrack = crossTrack;
             bestDot = dot;
             movementRotation = candidate;
         }
     }
 
-    if (bestDot == -std::numeric_limits<double>::infinity()) {
+    if (followMovementLine
+        && bestCrossTrack == std::numeric_limits<double>::infinity()) {
+        bestDot = -std::numeric_limits<double>::infinity();
+        for (int rotationIndex = ROTATION_FIRST; rotationIndex < ROTATION_COUNT; rotationIndex++) {
+            const Rotation candidate = static_cast<Rotation>(rotationIndex);
+            const int adjacentTile = tileGetTileInDirection(tile, candidate, 1);
+            double adjacentX;
+            double adjacentY;
+            if (!tileFirstPersonGetWorldPosition(adjacentTile, &adjacentX, &adjacentY)) {
+                continue;
+            }
+
+            const double directionX = adjacentX - playerX;
+            const double directionY = adjacentY - playerY;
+            const double directionLength = sqrt(directionX * directionX + directionY * directionY);
+            if (directionLength <= 0.0) {
+                continue;
+            }
+
+            const double dot =
+                (directionX * targetX + directionY * targetY) / directionLength;
+            if (dot > bestDot) {
+                bestDot = dot;
+                movementRotation = candidate;
+            }
+        }
+
+        if (bestDot == -std::numeric_limits<double>::infinity()) {
+            return -1;
+        }
+    } else if (bestDot == -std::numeric_limits<double>::infinity()) {
         return -1;
     }
 
