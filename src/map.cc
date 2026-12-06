@@ -739,13 +739,18 @@ int mapLoadById(Map map)
 
     char name[16];
     if (wmMapIdxToName(map, name, sizeof(name)) == -1) {
+        debugPrint("map: mapLoadById cannot resolve map=%d\n", map);
         return -1;
     }
 
     _wmMapIdx = map;
 
+    debugPrint("map: mapLoadById begin map=%d name=%s current=%d/%d\n",
+        map, name, gMapHeader.index, gElevation);
     int rc = mapLoadByName(name);
 
+    debugPrint("map: mapLoadById end map=%d name=%s rc=%d loaded=%d/%d tile=%d\n",
+        map, name, rc, gMapHeader.index, gElevation, gDude != nullptr ? gDude->tile : -1);
     wmMapMusicStart();
 
     return rc;
@@ -906,20 +911,36 @@ int mapLoad(File* stream)
     if (mapSetElevation(gEnteringElevation) != 0) {
         goto err;
     }
+    if (gMapViewerLoad) {
+        debugPrint("client mapLoad: elevation set elevation=%d entering=%d\n",
+            gElevation, gEnteringElevation);
+    }
 
     if (settings.system.executableIsMapper() || settings.ui.edg_support) {
         mapEdgeLoad(gMapHeader.name);
+    }
+    if (gMapViewerLoad) {
+        debugPrint("client mapLoad: edge data loaded name=%s\n", gMapHeader.name);
     }
 
     error = "Error setting tile center";
     if (tileSetCenter(gEnteringTile, TILE_SET_CENTER_FLAG_IGNORE_SCROLL_RESTRICTIONS) != 0) {
         goto err;
     }
+    if (gMapViewerLoad) {
+        debugPrint("client mapLoad: tile center set tile=%d elevation=%d\n",
+            gEnteringTile, gElevation);
+    }
 
     lightSetAmbientIntensity(LIGHT_INTENSITY_MAX, false);
     objectSetLocation(gDude, gEnteringTile, gElevation, nullptr);
     objectSetRotation(gDude, gEnteringRotation, nullptr);
     gMapHeader.index = wmMapMatchNameToIdx(gMapHeader.name);
+    if (gMapViewerLoad) {
+        debugPrint("client mapLoad: player placed map=%d tile=%d elevation=%d rotation=%d\n",
+            gMapHeader.index, gDude != nullptr ? gDude->tile : -1,
+            gElevation, gEnteringRotation);
+    }
 
     if ((gMapHeader.flags & MAP_HEADER_SAVED) == MAP_HEADER_NONE) {
         char path[COMPAT_MAX_PATH];
@@ -952,6 +973,10 @@ int mapLoad(File* stream)
         // two in lockstep.
         gMapGlobalPointers.resize(gMapGlobalVarsLength);
     }
+    if (gMapViewerLoad) {
+        debugPrint("client mapLoad: map vars ready globals=%d locals=%d\n",
+            gMapGlobalVarsLength, gMapLocalVarsLength);
+    }
 
     // STEP-4 viewer join (CLIENT_JOIN_DESIGN.md §E): a joining viewer is a puppet
     // and must run NO scripts. Leaving scripts disabled here makes every map-enter/
@@ -966,6 +991,10 @@ int mapLoad(File* stream)
     }
 
     if (gMapHeader.scriptIndex > 0) {
+        if (gMapViewerLoad) {
+            debugPrint("client mapLoad: registering map script index=%d\n",
+                gMapHeader.scriptIndex);
+        }
         error = "Error creating new map script";
         if (scriptAdd(&gMapSid, SCRIPT_TYPE_SYSTEM) == -1) {
             goto err;
@@ -988,6 +1017,9 @@ int mapLoad(File* stream)
         _scr_spatials_disable();
         scriptExecProc(gMapSid, SCRIPT_PROC_MAP_ENTER);
         _scr_spatials_enable();
+        if (gMapViewerLoad) {
+            debugPrint("client mapLoad: map-enter proc complete sid=%d\n", gMapSid);
+        }
 
         // ►► NOT ON A VIEWER. A viewer builds this map from the server's blob, and
         // every encounter critter in it is an ordinary streamed object with a netId —
@@ -1026,6 +1058,9 @@ err:
             debugPrint("client mapLoad: map data loaded; preloading art cache\n");
         }
         _obj_preload_art_cache(gMapHeader.flags);
+        if (gMapViewerLoad) {
+            debugPrint("client mapLoad: art cache preload complete\n");
+        }
 
         // MP_PROTOCOL.md §2/§5: the active tactical map is now fully loaded — the
         // universal choke every in-game map change funnels through (exit grids and
@@ -1036,6 +1071,10 @@ err:
         // reach here — that is snapshot territory; the NetworkPresenter adds the
         // §5 load-window guard in P5-C. See Presenter::mapTransition (presenter.h).
         presenter()->mapTransition(gMapHeader.index, gElevation);
+        if (gMapViewerLoad) {
+            debugPrint("client mapLoad: presenter transition notified map=%d elevation=%d\n",
+                gMapHeader.index, gElevation);
+        }
     }
 
     sfallOnBeforeMapLoad();
@@ -1060,7 +1099,13 @@ err:
         debugPrint("client mapLoad: map start proc complete\n");
     }
     scriptsExecMapEnterProc();
+    if (gMapViewerLoad) {
+        debugPrint("client mapLoad: map enter proc complete\n");
+    }
     scriptsExecMapUpdateProc();
+    if (gMapViewerLoad) {
+        debugPrint("client mapLoad: map update proc complete\n");
+    }
     tileEnable();
 
     if (gMapTransition.map > 0) {
@@ -1315,6 +1360,20 @@ int mapHandleTransition()
         return 0;
     }
 
+    const MapTransition requestedTransition = gMapTransition;
+    debugPrint("map: transition handling from=%d/%d to=%d/%d tile=%d rotation=%d initiator=%d participants=0x%X\n",
+        gMapHeader.index, gElevation, requestedTransition.map,
+        requestedTransition.elevation, requestedTransition.tile,
+        requestedTransition.rotation, gMapTransitionInitiatorSlot,
+        gMapTransitionParticipantMask);
+    if (serverDedicatedActive()) {
+        fprintf(stderr, "f2_server: map transition begin from=%d/%d to=%d/%d tile=%d rot=%d initiator=%d participants=0x%X\n",
+            gMapHeader.index, gElevation, requestedTransition.map,
+            requestedTransition.elevation, requestedTransition.tile,
+            requestedTransition.rotation, gMapTransitionInitiatorSlot,
+            gMapTransitionParticipantMask);
+    }
+
     presenter()->mouseObjectsHide();
 
     presenter()->cursorSet(MOUSE_CURSOR_NONE);
@@ -1350,17 +1409,32 @@ int mapHandleTransition()
                     : nullptr;
                 ServerActorScope transitionScope(initiator);
                 gMapActiveTransitionXpAudienceMask = gMapTransitionParticipantMask;
-                mapLoadById(static_cast<Map>(gMapTransition.map));
+                const int loadRc = mapLoadById(static_cast<Map>(gMapTransition.map));
                 gMapActiveTransitionXpAudienceMask = 0;
+                debugPrint("map: transition map load returned rc=%d current=%d/%d tile=%d\n",
+                    loadRc, gMapHeader.index, gElevation,
+                    gDude != nullptr ? gDude->tile : -1);
+                if (serverDedicatedActive()) {
+                    fprintf(stderr, "f2_server: map transition loaded rc=%d current=%d/%d tile=%d\n",
+                        loadRc, gMapHeader.index, gElevation,
+                        gDude != nullptr ? gDude->tile : -1);
+                }
             }
 
             if (gMapTransition.tile != -1 && gMapTransition.tile != 0
                 && (disableSpecialMapIds
                     || (gMapHeader.index != MAP_MODOC_BEDNBREAKFAST && gMapHeader.index != MAP_THE_SQUAT_A))
                 && elevationIsValid(gMapTransition.elevation)) {
+                debugPrint("map: placing transition leader tile=%d elevation=%d rotation=%d\n",
+                    gMapTransition.tile, gMapTransition.elevation,
+                    gMapTransition.rotation);
                 objectSetLocation(gDude, gMapTransition.tile, gMapTransition.elevation, nullptr);
                 mapSetElevation(gMapTransition.elevation);
                 objectSetRotation(gDude, gMapTransition.rotation, nullptr);
+                if (serverDedicatedActive()) {
+                    fprintf(stderr, "f2_server: map transition leader placed tile=%d elevation=%d\n",
+                        gDude != nullptr ? gDude->tile : -1, gElevation);
+                }
 
                 // Everyone travels with the host (MP_PROPOSAL Ch 14.2). The host
                 // is placed on the entry tile above; extras ring it. With an empty
@@ -1383,6 +1457,10 @@ int mapHandleTransition()
                     }
                     objectSetLocation(actor, tile, gMapTransition.elevation, nullptr);
                     objectSetRotation(actor, gMapTransition.rotation, nullptr);
+                    if (serverDedicatedActive()) {
+                        fprintf(stderr, "f2_server: map transition actor placed slot=%d tile=%d elevation=%d\n",
+                            slot, actor->tile, actor->elevation);
+                    }
                 }
             }
 
@@ -1391,6 +1469,16 @@ int mapHandleTransition()
             }
 
             memset(&gMapTransition, 0, sizeof(gMapTransition));
+            debugPrint("map: transition complete requested=%d/%d tile=%d current=%d/%d dude=%d\n",
+                requestedTransition.map, requestedTransition.elevation,
+                requestedTransition.tile, gMapHeader.index, gElevation,
+                gDude != nullptr ? gDude->tile : -1);
+            if (serverDedicatedActive()) {
+                fprintf(stderr, "f2_server: map transition complete requested=%d/%d tile=%d current=%d/%d dude=%d\n",
+                    requestedTransition.map, requestedTransition.elevation,
+                    requestedTransition.tile, gMapHeader.index, gElevation,
+                    gDude != nullptr ? gDude->tile : -1);
+            }
 
             City city = CITY_INVALID;
             wmMatchAreaContainingMapIdx(gMapHeader.index, &city);
@@ -1398,6 +1486,17 @@ int mapHandleTransition()
                 debugPrint("\nError: couldn't make jump on worldmap for map jump!");
             }
         }
+    }
+
+    debugPrint("map: transition handler exit requested=%d/%d current=%d/%d pending=%d dude=%d\n",
+        requestedTransition.map, requestedTransition.elevation,
+        gMapHeader.index, gElevation, gMapTransition.map != 0,
+        gDude != nullptr ? gDude->tile : -1);
+    if (serverDedicatedActive()) {
+        fprintf(stderr, "f2_server: map transition handler exit requested=%d/%d current=%d/%d pending=%d dude=%d\n",
+            requestedTransition.map, requestedTransition.elevation,
+            gMapHeader.index, gElevation, gMapTransition.map != 0,
+            gDude != nullptr ? gDude->tile : -1);
     }
 
     return 0;
@@ -1948,6 +2047,19 @@ static int mapSetTransitionImpl(MapTransition* transition, Object* explicitActor
 
     if (isInCombat()) {
         _game_user_wants_to_quit = GAME_QUIT_REQUEST_END_COMBAT;
+    }
+
+    debugPrint("map: transition queued from=%d/%d to=%d/%d tile=%d rotation=%d initiator=%d participants=0x%X combat=%d\n",
+        gMapHeader.index, gElevation, gMapTransition.map,
+        gMapTransition.elevation, gMapTransition.tile,
+        gMapTransition.rotation, gMapTransitionInitiatorSlot,
+        gMapTransitionParticipantMask, isInCombat());
+    if (serverDedicatedActive()) {
+        fprintf(stderr, "f2_server: map transition queued from=%d/%d to=%d/%d tile=%d rot=%d initiator=%d participants=0x%X combat=%d\n",
+            gMapHeader.index, gElevation, gMapTransition.map,
+            gMapTransition.elevation, gMapTransition.tile,
+            gMapTransition.rotation, gMapTransitionInitiatorSlot,
+            gMapTransitionParticipantMask, isInCombat());
     }
 
     return 0;

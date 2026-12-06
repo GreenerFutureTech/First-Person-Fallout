@@ -35,6 +35,7 @@
 #include "first_person_stone_wall_texture.h"
 #include "game_mouse.h"
 #include "input.h"
+#include "item.h"
 #include "light.h"
 #include "map.h"
 #include "map_edge.h"
@@ -93,6 +94,39 @@ struct TileFirstPersonTopologyRenderContext {
     bool structuralOnly;
 };
 
+struct TileFirstPersonExitGrid {
+    int tile;
+    Map destinationMap;
+    int destinationTile;
+    MapElevation destinationElevation;
+};
+
+static bool operator==(
+    const TileFirstPersonExitGrid& lhs,
+    const TileFirstPersonExitGrid& rhs)
+{
+    return lhs.tile == rhs.tile
+        && lhs.destinationMap == rhs.destinationMap
+        && lhs.destinationTile == rhs.destinationTile
+        && lhs.destinationElevation == rhs.destinationElevation;
+}
+
+static bool tileFirstPersonExitGridLess(
+    const TileFirstPersonExitGrid& lhs,
+    const TileFirstPersonExitGrid& rhs)
+{
+    if (lhs.destinationMap != rhs.destinationMap) {
+        return lhs.destinationMap < rhs.destinationMap;
+    }
+    if (lhs.destinationElevation != rhs.destinationElevation) {
+        return lhs.destinationElevation < rhs.destinationElevation;
+    }
+    if (lhs.destinationTile != rhs.destinationTile) {
+        return lhs.destinationTile < rhs.destinationTile;
+    }
+    return lhs.tile < rhs.tile;
+}
+
 struct TileFirstPersonGrayboxRenderContext {
     MapElevation elevation;
     int gridWidth;
@@ -102,8 +136,9 @@ struct TileFirstPersonGrayboxRenderContext {
     MaterialType* wallMaterials;
     Object** closedDoorObjects;
     Object** doorObjects;
-    std::vector<int>* exitGridTiles;
+    std::vector<TileFirstPersonExitGrid>* exitGridTiles;
     const std::vector<int>* templeWallAreaLandmarkTiles;
+    std::vector<unsigned char>* containerTileMask;
 };
 
 enum TileFirstPersonWallOrientation : unsigned char {
@@ -188,6 +223,8 @@ struct TileFirstPersonActorRenderContext {
     int horizonY;
     std::vector<double>* wallDepths;
     std::vector<double>* wallSillDepths;
+    const std::vector<int>* windowHitTiles;
+    const std::vector<unsigned char>* containerTileMask;
     std::vector<TileFirstPersonDoorCapSpan>* doorCapDepths;
     std::vector<double>* actorDepths;
     std::vector<unsigned int>* actorDepthStamps;
@@ -212,6 +249,9 @@ struct TileFirstPersonExitGridRenderContext {
     std::vector<double>* wallDepths;
     std::vector<double>* wallSillDepths;
     std::vector<TileFirstPersonDoorCapSpan>* doorCapDepths;
+    std::vector<double>* actorDepths;
+    std::vector<unsigned int>* actorDepthStamps;
+    unsigned int actorDepthStamp;
 };
 
 static void tileSetBorder(int windowWidth, int windowHeight, int hexGridWidth, int hexGridHeight);
@@ -262,7 +302,7 @@ static const std::vector<unsigned char>* tileFirstPersonGetActorOutlinePixels(
     int* outlineWidth,
     int* outlineHeight);
 static void tileFirstPersonRenderExitGridMarkers(
-    const std::vector<int>& tiles,
+    const std::vector<TileFirstPersonExitGrid>& tiles,
     const TileFirstPersonExitGridRenderContext* context);
 static void tileFirstPersonRenderExitGridMarker(
     int tile,
@@ -356,10 +396,12 @@ static std::vector<MaterialType> gFirstPersonPreviewWallMaterials;
 static std::vector<Object*> gFirstPersonPreviewClosedDoorObjects;
 static std::vector<Object*> gFirstPersonPreviewDoorObjects;
 static std::vector<Object*> gFirstPersonPreviewActorObjects;
+static std::vector<unsigned char> gFirstPersonPreviewContainerTiles;
+static std::vector<std::pair<int, double>> gFirstPersonContainerWindowSillDepths;
 static int gFirstPersonPreviewCenterRayWallTile = -1;
 static unsigned char gFirstPersonPreviewCenterRayWallType = 0;
 static MaterialType gFirstPersonPreviewCenterRayWallMaterial = MATERIAL_TYPE_INVALID;
-static std::vector<int> gFirstPersonPreviewExitGridTiles;
+static std::vector<TileFirstPersonExitGrid> gFirstPersonPreviewExitGridTiles;
 static std::vector<int> gFirstPersonPreviewExitGridRepresentativeTiles;
 static std::vector<TileFirstPersonTopologyMarker> gFirstPersonPreviewTopologyMarkers;
 static unsigned int gFirstPersonPreviewProfileFrames = 0;
@@ -1362,6 +1404,7 @@ static void tileRenderFirstPersonPreview()
         gFirstPersonPreviewWallMaterials.assign(gHexGridSize, MATERIAL_TYPE_INVALID);
         gFirstPersonPreviewClosedDoorObjects.assign(gHexGridSize, nullptr);
         gFirstPersonPreviewDoorObjects.assign(gHexGridSize, nullptr);
+        gFirstPersonPreviewContainerTiles.assign(gHexGridSize, 0);
     }
     static int arroyoMonumentMap = -1;
     static int arroyoMonumentElevation = -1;
@@ -1398,6 +1441,7 @@ static void tileRenderFirstPersonPreview()
         gFirstPersonPreviewDoorObjects.data(),
         &gFirstPersonPreviewExitGridTiles,
         gMapHeader.index == MAP_ARROYO_TEMPLE ? &templeWallAreaLandmarkTiles : nullptr,
+        &gFirstPersonPreviewContainerTiles,
     };
     if (wallCacheChanged) {
         gFirstPersonPreviewExitGridTiles.clear();
@@ -1406,10 +1450,14 @@ static void tileRenderFirstPersonPreview()
         wallCacheElevation = gElevation;
         wallCacheWorldRevision = objectGetWorldRevision();
         std::sort(gFirstPersonPreviewExitGridTiles.begin(),
-            gFirstPersonPreviewExitGridTiles.end());
+            gFirstPersonPreviewExitGridTiles.end(), tileFirstPersonExitGridLess);
         gFirstPersonPreviewExitGridTiles.erase(
             std::unique(gFirstPersonPreviewExitGridTiles.begin(),
-                gFirstPersonPreviewExitGridTiles.end()),
+                gFirstPersonPreviewExitGridTiles.end(),
+                [](const TileFirstPersonExitGrid& lhs, const TileFirstPersonExitGrid& rhs) {
+                    return !tileFirstPersonExitGridLess(lhs, rhs)
+                        && !tileFirstPersonExitGridLess(rhs, lhs);
+                }),
             gFirstPersonPreviewExitGridTiles.end());
         gFirstPersonPreviewExitGridRepresentativeTiles.clear();
     }
@@ -1595,6 +1643,10 @@ static void tileRenderFirstPersonPreview()
     wallDepths.assign(gTileWindowWidth, std::numeric_limits<double>::infinity());
     static std::vector<double> wallSillDepths;
     wallSillDepths.assign(gTileWindowWidth, std::numeric_limits<double>::infinity());
+    static std::vector<int> windowHitTiles;
+    if (windowHitTiles.size() != static_cast<size_t>(gTileWindowWidth)) {
+        windowHitTiles.resize(gTileWindowWidth);
+    }
     static std::vector<TileFirstPersonDoorCapSpan> doorCapDepths;
     doorCapDepths.assign(gTileWindowWidth, TileFirstPersonDoorCapSpan {});
     bool hasDoorCaps = false;
@@ -1632,6 +1684,7 @@ static void tileRenderFirstPersonPreview()
     gFirstPersonPreviewCenterRayWallMaterial = MATERIAL_TYPE_INVALID;
     const unsigned int wallStart = profileFrame ? getTicks() : 0;
     for (int x = 0; x < gTileWindowWidth; x++) {
+        windowHitTiles[x] = -1;
         const double rayDirectionX = rayDirectionXs[x];
         const double rayDirectionY = rayDirectionYs[x];
 
@@ -1690,6 +1743,8 @@ static void tileRenderFirstPersonPreview()
                             windowOrientation = wallOrientation;
                             windowDistance = hitDistance;
                             windowSide = side;
+                            windowHitTiles[x] =
+                                mapY * gHexGridWidth + (gHexGridWidth - 1 - mapX);
                             if (x == gTileWindowWidth / 2
                                 && gFirstPersonPreviewCenterRayWallTile < 0) {
                                 gFirstPersonPreviewCenterRayWallTile =
@@ -1778,6 +1833,8 @@ static void tileRenderFirstPersonPreview()
                             windowMaterial = cellMaterial;
                             windowOrientation = wallOrientation;
                             windowDistance = hitDistance;
+                            windowHitTiles[x] =
+                                mapY * gHexGridWidth + (gHexGridWidth - 1 - mapX);
                             windowSide = wallEntryDistance >= cellEntryDistance - kIntersectionEpsilon
                                 ? nearX > nearY ? 0 : 1
                                 : side;
@@ -2142,6 +2199,9 @@ static void tileRenderFirstPersonPreview()
         &wallDepths,
         &wallSillDepths,
         hasDoorCaps ? &doorCapDepths : nullptr,
+        &actorDepths,
+        &actorDepthStamps,
+        actorDepthStamp,
     };
     tileFirstPersonRenderExitGridMarkers(gFirstPersonPreviewExitGridTiles, &exitGridContext);
 
@@ -2167,6 +2227,8 @@ static void tileRenderFirstPersonPreview()
         horizonY,
         &wallDepths,
         &wallSillDepths,
+        &windowHitTiles,
+        &gFirstPersonPreviewContainerTiles,
         hasDoorCaps ? &doorCapDepths : nullptr,
         &actorDepths,
         &actorDepthStamps,
@@ -2349,7 +2411,7 @@ static void tileFirstPersonSnapshotTopologyObject(Object* object, void* context)
 }
 
 static void tileFirstPersonRenderExitGridMarkers(
-    const std::vector<int>& tiles,
+    const std::vector<TileFirstPersonExitGrid>& tiles,
     const TileFirstPersonExitGridRenderContext* context)
 {
     if (tiles.empty()) {
@@ -2358,16 +2420,16 @@ static void tileFirstPersonRenderExitGridMarkers(
     }
 
     static std::vector<unsigned int> visited;
-    static std::vector<int> pending;
-    static std::vector<int> component;
-    static std::vector<int> cachedExitGridTiles;
+    static std::vector<size_t> pending;
+    static std::vector<size_t> component;
+    static std::vector<TileFirstPersonExitGrid> cachedExitGridTiles;
     static unsigned int visitStamp = 0;
     if (cachedExitGridTiles != tiles
         || gFirstPersonPreviewExitGridRepresentativeTiles.empty()) {
         cachedExitGridTiles = tiles;
         gFirstPersonPreviewExitGridRepresentativeTiles.clear();
-        if (visited.size() != static_cast<size_t>(gHexGridSize)) {
-            visited.assign(gHexGridSize, 0);
+        if (visited.size() != tiles.size()) {
+            visited.assign(tiles.size(), 0);
             visitStamp = 0;
         }
         if (++visitStamp == 0) {
@@ -2375,46 +2437,60 @@ static void tileFirstPersonRenderExitGridMarkers(
             visitStamp = 1;
         }
 
-        for (int tile : tiles) {
-            if (visited[tile] == visitStamp) {
+        for (size_t index = 0; index < tiles.size(); index++) {
+            if (visited[index] == visitStamp) {
                 continue;
             }
 
             pending.clear();
             component.clear();
-            pending.push_back(tile);
-            visited[tile] = visitStamp;
+            pending.push_back(index);
+            visited[index] = visitStamp;
             double centerX = 0.0;
             double centerY = 0.0;
             while (!pending.empty()) {
-                const int currentTile = pending.back();
+                const size_t currentIndex = pending.back();
                 pending.pop_back();
-                component.push_back(currentTile);
+                const TileFirstPersonExitGrid& current = tiles[currentIndex];
+                component.push_back(currentIndex);
                 double worldX;
                 double worldY;
-                if (tileFirstPersonGetWorldPosition(currentTile, &worldX, &worldY)) {
+                if (tileFirstPersonGetWorldPosition(current.tile, &worldX, &worldY)) {
                     centerX += worldX;
                     centerY += worldY;
                 }
 
                 for (int rotation = ROTATION_FIRST; rotation < ROTATION_COUNT; rotation++) {
                     const int adjacentTile = tileGetTileInDirection(
-                        currentTile, static_cast<Rotation>(rotation), 1);
-                    if (!tileIsValid(adjacentTile)
-                        || visited[adjacentTile] == visitStamp
-                        || !std::binary_search(tiles.begin(), tiles.end(), adjacentTile)) {
+                        current.tile, static_cast<Rotation>(rotation), 1);
+                    if (!tileIsValid(adjacentTile)) {
                         continue;
                     }
-                    visited[adjacentTile] = visitStamp;
-                    pending.push_back(adjacentTile);
+                    TileFirstPersonExitGrid adjacent = current;
+                    adjacent.tile = adjacentTile;
+                    const auto adjacentIt = std::lower_bound(
+                        tiles.begin(), tiles.end(), adjacent, tileFirstPersonExitGridLess);
+                    if (adjacentIt == tiles.end()
+                        || tileFirstPersonExitGridLess(adjacent, *adjacentIt)
+                        || tileFirstPersonExitGridLess(*adjacentIt, adjacent)) {
+                        continue;
+                    }
+                    const size_t adjacentIndex =
+                        static_cast<size_t>(adjacentIt - tiles.begin());
+                    if (visited[adjacentIndex] == visitStamp) {
+                        continue;
+                    }
+                    visited[adjacentIndex] = visitStamp;
+                    pending.push_back(adjacentIndex);
                 }
             }
 
             centerX /= component.size();
             centerY /= component.size();
-            int representativeTile = component.front();
+            int representativeTile = tiles[component.front()].tile;
             double closestDistance = std::numeric_limits<double>::infinity();
-            for (int componentTile : component) {
+            for (size_t componentIndex : component) {
+                const int componentTile = tiles[componentIndex].tile;
                 double worldX;
                 double worldY;
                 if (!tileFirstPersonGetWorldPosition(componentTile, &worldX, &worldY)) {
@@ -2456,6 +2532,51 @@ static double tileFirstPersonGetWallDepthAt(
     }
     return depth;
 }
+
+class TileFirstPersonContainerWindowSillOverride {
+public:
+    TileFirstPersonContainerWindowSillOverride(
+        bool isContainer,
+        int objectTile,
+        int firstColumn,
+        int lastColumn,
+        int horizonY,
+        int opaqueBottom,
+        const std::vector<int>* windowHitTiles,
+        std::vector<double>* wallSillDepths,
+        std::vector<std::pair<int, double>>& originalDepths)
+        : wallSillDepths_(wallSillDepths)
+        , originalDepths_(originalDepths)
+    {
+        originalDepths_.clear();
+        if (!isContainer || opaqueBottom <= horizonY || objectTile < 0
+            || windowHitTiles == nullptr || wallSillDepths_ == nullptr) {
+            return;
+        }
+
+        const int end = std::min(lastColumn,
+            static_cast<int>(std::min(windowHitTiles->size(), wallSillDepths_->size())));
+        for (int x = std::max(0, firstColumn); x < end; x++) {
+            if (objectTile != (*windowHitTiles)[x]) {
+                continue;
+            }
+            originalDepths_.push_back({ x, (*wallSillDepths_)[x] });
+            (*wallSillDepths_)[x] = std::numeric_limits<double>::infinity();
+        }
+    }
+
+    ~TileFirstPersonContainerWindowSillOverride()
+    {
+        for (const auto& entry : originalDepths_) {
+            (*wallSillDepths_)[entry.first] = entry.second;
+        }
+        originalDepths_.clear();
+    }
+
+private:
+    std::vector<double>* wallSillDepths_;
+    std::vector<std::pair<int, double>>& originalDepths_;
+};
 
 struct TileFirstPersonTextRenderContext {
     const TileFirstPersonActorRenderContext* actorContext;
@@ -2593,20 +2714,28 @@ static void tileFirstPersonRenderExitGridMarker(
     const double projectionScale = gTileWindowHeight / transformY;
     const int centerX = static_cast<int>(
         (gTileWindowWidth / 2.0) * (1.0 + transformX / transformY));
-    const int radiusX = std::max(4, static_cast<int>(projectionScale * 0.34));
+    const int radiusX = std::max(4, std::min(gTileWindowWidth / 12,
+        static_cast<int>(projectionScale * 0.2)));
     const int radiusY = std::max(2, radiusX / 5);
-    const int centerY = renderContext->horizonY
+    const int baseY = renderContext->horizonY
         + static_cast<int>(projectionScale * 0.5);
+    const int beaconHeight = std::clamp(
+        static_cast<int>(projectionScale * 0.8),
+        8,
+        std::max(8, gTileWindowHeight / 2));
+    const int topY = baseY - beaconHeight;
     if (centerX + radiusX < 0 || centerX - radiusX >= gTileWindowWidth
-        || centerY + radiusY < 0
-        || centerY - radiusY >= gTileWindowHeight) {
+        || baseY + radiusY < 0 || topY >= gTileWindowHeight) {
         return;
     }
 
     const int firstX = std::max(0, centerX - radiusX);
     const int lastX = std::min(gTileWindowWidth - 1, centerX + radiusX);
-    const int firstY = std::max(0, centerY - radiusY);
-    const int lastY = std::min(gTileWindowHeight - 1, centerY + radiusY);
+    const int firstY = std::max(0, topY);
+    const int lastY = std::min(gTileWindowHeight - 1, baseY + radiusY);
+    const int shaftHalfWidth = std::max(1, std::min(radiusX / 4,
+        static_cast<int>(projectionScale * 0.055)));
+    const int capHeight = std::max(3, beaconHeight / 7);
     for (int y = firstY; y <= lastY; y++) {
         for (int x = firstX; x <= lastX; x++) {
             const double wallDepth = tileFirstPersonGetWallDepthAt(
@@ -2620,23 +2749,47 @@ static void tileFirstPersonRenderExitGridMarker(
                 continue;
             }
 
-            const double normalizedX = static_cast<double>(x - centerX) / radiusX;
-            const double normalizedY = static_cast<double>(y - centerY) / radiusY;
-            const double distanceSquared =
-                normalizedX * normalizedX + normalizedY * normalizedY;
             unsigned char color = 0;
-            if (distanceSquared <= 1.0) {
-                if (distanceSquared >= 0.82) {
-                    color = COLOR_LIGHT_RED;
-                } else if (distanceSquared >= 0.64) {
-                    color = COLOR_RED;
-                } else if (distanceSquared >= 0.34) {
-                    color = COLOR_DARK_RED;
+            if (y <= topY + capHeight) {
+                const double capProgress = static_cast<double>(y - topY) / capHeight;
+                const int capHalfWidth = std::max(1,
+                    static_cast<int>(radiusX * 0.35 * capProgress));
+                const int capOffset = x - centerX;
+                if (std::abs(capOffset) <= capHalfWidth) {
+                    color = std::abs(capOffset) == capHalfWidth
+                        ? COLOR_DARK_RED
+                        : (capOffset == 0 ? COLOR_LIGHT_RED : COLOR_RED);
+                }
+            } else if (y < baseY && std::abs(x - centerX) <= shaftHalfWidth) {
+                color = std::abs(x - centerX) == shaftHalfWidth
+                    ? COLOR_DARK_RED
+                    : (x == centerX ? COLOR_LIGHT_RED : COLOR_RED);
+            } else {
+                const double normalizedX = static_cast<double>(x - centerX) / radiusX;
+                const double normalizedY = static_cast<double>(y - baseY) / radiusY;
+                const double distanceSquared =
+                    normalizedX * normalizedX + normalizedY * normalizedY;
+                if (distanceSquared >= 0.68 && distanceSquared <= 1.0) {
+                    color = distanceSquared >= 0.88
+                        ? COLOR_LIGHT_RED
+                        : COLOR_DARK_RED;
                 }
             }
 
             if (color != 0) {
+                const size_t depthIndex = static_cast<size_t>(y) * gTileWindowWidth + x;
+                if ((*renderContext->actorDepthStamps)[depthIndex]
+                    != renderContext->actorDepthStamp) {
+                    (*renderContext->actorDepthStamps)[depthIndex] =
+                        renderContext->actorDepthStamp;
+                    (*renderContext->actorDepths)[depthIndex] =
+                        std::numeric_limits<double>::infinity();
+                }
+                if (transformY >= (*renderContext->actorDepths)[depthIndex]) {
+                    continue;
+                }
                 gTileWindowBuffer[y * gTileWindowPitch + x] = color;
+                (*renderContext->actorDepths)[depthIndex] = transformY;
             }
         }
     }
@@ -2823,10 +2976,23 @@ static void tileFirstPersonGrayboxMarkObject(Object* object, void* context)
     }
 
     if (isExitGridProtoId(object)) {
-        renderContext->exitGridTiles->push_back(object->tile);
+        renderContext->exitGridTiles->push_back({
+            object->tile,
+            object->data.misc.map,
+            object->data.misc.tile,
+            object->data.misc.elevation,
+        });
     }
 
     const ObjectType objectType = FrmId(object).objectType();
+    if (objectType == OBJ_TYPE_ITEM) {
+        if (renderContext->containerTileMask != nullptr
+            && itemGetType(object) == ITEM_TYPE_CONTAINER
+            && static_cast<size_t>(object->tile) < renderContext->containerTileMask->size()) {
+            (*renderContext->containerTileMask)[object->tile] = 1;
+        }
+        return;
+    }
     if (objectType != OBJ_TYPE_WALL && objectType != OBJ_TYPE_SCENERY) {
         return;
     }
@@ -2850,6 +3016,14 @@ static void tileFirstPersonGrayboxMarkObject(Object* object, void* context)
         && (object->flags & (OBJECT_TRANS_GLASS | OBJECT_TRANS_WALL | OBJECT_LIGHT_THRU)) != OBJECT_NONE;
     Proto* proto = nullptr;
     const bool hasProto = protoGetProto(object, &proto) == 0;
+    if (objectType == OBJ_TYPE_SCENERY
+        && hasProto
+        && proto->scenery.type == SCENERY_TYPE_GENERIC
+        && _obj_action_can_use(object)
+        && renderContext->containerTileMask != nullptr
+        && static_cast<size_t>(object->tile) < renderContext->containerTileMask->size()) {
+        (*renderContext->containerTileMask)[object->tile] = 1;
+    }
     const bool isDoor = objectType == OBJ_TYPE_SCENERY
         && hasProto
         && proto->scenery.type == SCENERY_TYPE_DOOR;
@@ -4010,6 +4184,12 @@ static void tileFirstPersonRenderActor(Object* object, void* context)
         return;
     }
 
+    const bool isContainer = (objectType == OBJ_TYPE_ITEM
+        || objectType == OBJ_TYPE_SCENERY)
+        && renderContext->containerTileMask != nullptr
+        && static_cast<size_t>(object->tile) < renderContext->containerTileMask->size()
+        && (*renderContext->containerTileMask)[object->tile] != 0;
+
     if (objectType == OBJ_TYPE_SCENERY
         && gMapHeader.index == MAP_ARROYO_TEMPLE
         && firstPersonSceneryIsTempleBackwallSuppressedProto(
@@ -4506,6 +4686,16 @@ static void tileFirstPersonRenderActor(Object* object, void* context)
         const int lastColumn = std::min(gTileWindowWidth, opaqueRight);
         const int firstRenderColumn = std::max(0, renderLeft);
         const int lastRenderColumn = std::min(gTileWindowWidth, renderRight);
+        TileFirstPersonContainerWindowSillOverride windowSillOverride(
+            isContainer,
+            object->tile,
+            firstRenderColumn,
+            lastRenderColumn,
+            renderContext->horizonY,
+            opaqueBottom,
+            renderContext->windowHitTiles,
+            renderContext->wallSillDepths,
+            gFirstPersonContainerWindowSillDepths);
         if ((objectType == OBJ_TYPE_CRITTER
                 || objectType == OBJ_TYPE_SCENERY
                 || objectType == OBJ_TYPE_ITEM)

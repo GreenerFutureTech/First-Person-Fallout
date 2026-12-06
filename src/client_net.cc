@@ -3018,8 +3018,11 @@ private:
 
     void onMapTransition(Reader& r)
     {
-        r.i32(); // mapIndex
-        r.i32(); // elevation
+        const int mapIndex = r.i32();
+        const int elevation = r.i32();
+        debugPrint("client_net: map transition received from=%d/%d to=%d/%d loaded=%d dude=%d\n",
+            gMapHeader.index, gElevation, mapIndex, elevation, _loaded,
+            gDude != nullptr ? gDude->tile : -1);
 
         // ►► RECORD THE MAP WE ARE LEAVING FOR OUR OWN PIPBOY. The automap is
         // viewer-local by design — the server keeps none, and both of vanilla's
@@ -3042,6 +3045,8 @@ private:
         _adoptTransients.clear(); // adopt transients die with the old world (Fable review A3)
         _pendingAdopts.clear(); // ...and so do pending adopt mints (§12.6 trap 2)
         _loaded = false;
+        debugPrint("client_net: old map state cleared for transition to=%d/%d\n",
+            mapIndex, elevation);
         setInCombat(false); // a transition ends any local combat framing
         _myTurn = false;
         if (clientViewerActive()) {
